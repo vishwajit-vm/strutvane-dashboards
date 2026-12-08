@@ -8,11 +8,98 @@
  *
  * @module
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { type AnyCommand, defineCommand, EXIT } from '@strutvane/framework/console'
 
 const NAME = /^[a-z][a-z0-9_-]{0,63}$/
+
+/**
+ * Names whose identifier can't be a `const` in the generated files: JavaScript's reserved words
+ * (and strict-mode ones), `index` (the index file itself) and `dashboards` (the index's own export).
+ */
+const RESERVED_NAMES: ReadonlySet<string> = new Set([
+  'await',
+  'break',
+  'case',
+  'catch',
+  'class',
+  'const',
+  'continue',
+  'debugger',
+  'default',
+  'delete',
+  'do',
+  'else',
+  'enum',
+  'export',
+  'extends',
+  'false',
+  'finally',
+  'for',
+  'function',
+  'if',
+  'implements',
+  'import',
+  'in',
+  'instanceof',
+  'interface',
+  'let',
+  'new',
+  'null',
+  'package',
+  'private',
+  'protected',
+  'public',
+  'return',
+  'static',
+  'super',
+  'switch',
+  'this',
+  'throw',
+  'true',
+  'try',
+  'typeof',
+  'var',
+  'void',
+  'while',
+  'with',
+  'yield',
+  'arguments',
+  'eval',
+  'undefined',
+  'index',
+  'dashboards',
+])
+
+/**
+ * Why `name` can't be a dashboard file, or `undefined` when it can.
+ *
+ * @example
+ * nameProblem('index') // 'reserved'
+ */
+export function nameProblem(name: string): 'invalid' | 'reserved' | undefined {
+  if (!NAME.test(name)) return 'invalid'
+  if (RESERVED_NAMES.has(name) || RESERVED_NAMES.has(identifierFor(name))) return 'reserved'
+  return undefined
+}
+
+/**
+ * Another dashboard file whose identifier is the same once camel-cased (`sales-report` and
+ * `sales_report` are both `salesReport`), or `undefined`.
+ *
+ * @example
+ * collidingName(['sales_report.ts'], 'sales-report') // 'sales_report'
+ */
+export function collidingName(files: readonly string[], name: string): string | undefined {
+  const wanted = identifierFor(name)
+  for (const file of files) {
+    if (!file.endsWith('.ts')) continue
+    const other = file.slice(0, -3)
+    if (other !== name && NAME.test(other) && identifierFor(other) === wanted) return other
+  }
+  return undefined
+}
 
 /**
  * The local identifier for a dashboard name: `sales-pipeline` → `salesPipeline`.
@@ -37,7 +124,7 @@ export function dashboardTemplate(name: string): string {
     .join(' ')
   return `// The "${label}" dashboard. Widgets: stat (one number, optionally vs the previous period),
 // trend (per hour/day/week/month) and table (top N groups). Every widget reads through your model,
-// so the tenant scope and the <table>.viewAny row filter apply.
+// so the tenant scope, the model's policy and the <model>.viewAny row filter apply.
 // Add count, sum, stat, trend or table to this import as you add widgets.
 import { type Dashboard, defineDashboard } from '@strutvane/dashboards/server'
 // import { Invoice } from '../models/invoice.ts'
@@ -85,6 +172,15 @@ export function addToIndex(source: string, name: string): string | undefined {
   return `${edited.slice(0, at)}${importLine}${edited.slice(at)}`
 }
 
+async function listFiles(folder: string): Promise<string[]> {
+  try {
+    return await readdir(folder)
+  } catch (error) {
+    if (error instanceof Error && Reflect.get(error, 'code') === 'ENOENT') return []
+    throw error
+  }
+}
+
 async function readIfExists(path: string): Promise<string | undefined> {
   try {
     return await readFile(path, 'utf8')
@@ -111,14 +207,25 @@ export function dashboardsCommands(): AnyCommand[] {
     requiresProject: true,
     async run(ctx) {
       const name = ctx.args.name
-      if (!NAME.test(name)) {
+      const problem = nameProblem(name)
+      if (problem !== undefined) {
         ctx.out.warn(
-          `"${name}" is not a dashboard name. Use lowercase letters, digits, - and _, starting with a letter.`,
+          problem === 'invalid'
+            ? `"${name}" is not a dashboard name. Use lowercase letters, digits, - and _, starting with a letter.`
+            : `"${name}" is a reserved word (or the index's own name). Pick another name, such as "${name}-overview".`,
         )
         return { exitCode: EXIT.USAGE }
       }
       const root = ctx.requireProject().root
-      const file = join(root, 'app', 'dashboards', `${name}.ts`)
+      const folder = join(root, 'app', 'dashboards')
+      const clash = collidingName(await listFiles(folder), name)
+      if (clash !== undefined) {
+        ctx.out.warn(
+          `app/dashboards/${clash}.ts already exports ${identifierFor(name)}; pick a name that differs after camel-casing.`,
+        )
+        return { exitCode: EXIT.CONFLICT }
+      }
+      const file = join(folder, `${name}.ts`)
       if ((await readIfExists(file)) !== undefined) {
         ctx.out.warn(`app/dashboards/${name}.ts already exists; nothing was changed.`)
         return { exitCode: EXIT.CONFLICT }

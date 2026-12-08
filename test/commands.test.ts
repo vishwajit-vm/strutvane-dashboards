@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { CommandContext } from '@strutvane/framework/console'
 import { afterEach, describe, expect, test } from 'vitest'
-import commands, { addToIndex, dashboardTemplate, identifierFor } from '../src/commands.ts'
+import commands, {
+  addToIndex,
+  collidingName,
+  dashboardTemplate,
+  identifierFor,
+  nameProblem,
+} from '../src/commands.ts'
 import { EMPTY_DASHBOARDS_TEMPLATE } from '../src/installer.ts'
 
 const temps: string[] = []
@@ -52,6 +58,22 @@ async function make(root: string, name: string, dryRun = false): Promise<Ran> {
 }
 
 describe('make:dashboard', () => {
+  test('reserved words, the index and names that collide after camel-casing are refused', async () => {
+    for (const name of ['index', 'class', 'default', 'dashboards', 'new']) {
+      expect(nameProblem(name), name).toBe('reserved')
+      expect((await make(project(EMPTY_DASHBOARDS_TEMPLATE), name)).exitCode, name).toBe(2)
+    }
+    expect(nameProblem('Sales')).toBe('invalid')
+    expect(nameProblem('sales')).toBeUndefined()
+    expect(collidingName(['index.ts', 'sales_report.ts'], 'sales-report')).toBe('sales_report')
+    expect(collidingName(['sales-report.ts', 'notes.md'], 'sales-report')).toBeUndefined()
+    const root = project(EMPTY_DASHBOARDS_TEMPLATE)
+    expect((await make(root, 'sales_report')).exitCode).toBeUndefined()
+    const clash = await make(root, 'sales-report')
+    expect(clash.exitCode).toBe(4)
+    expect(clash.lines.join(' ')).toMatch(/salesReport/)
+  })
+
   test('writes the file and lists it in the index', async () => {
     const root = project(EMPTY_DASHBOARDS_TEMPLATE)
     const ran = await make(root, 'sales-pipeline')
