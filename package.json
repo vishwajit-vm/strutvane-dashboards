@@ -81,7 +81,7 @@
     "@changesets/cli": "3.0.3",
     "@electric-sql/pglite": "0.5.16",
     "@strutvane/framework": "0.4.1",
-    "@types/node": "24.19.2",
+    "@types/node": "26.6.11",
     "@vitest/coverage-v8": "5.1.0",
     "tsdown": "0.23.7",
     "typescript": "6.0.3",
