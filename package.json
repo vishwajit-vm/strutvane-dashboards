@@ -1,0 +1,119 @@
+{
+  "name": "@strutvane/dashboards",
+  "version": "0.0.0",
+  "description": "Admin dashboards for Strutvane apps: declared widgets (stat cards with period comparison, trends over time buckets, top-N tables) computed on the server from your models, tenant- and policy-scoped, served as JSON for @strutvane/ui.",
+  "keywords": [
+    "strutvane",
+    "dashboards",
+    "metrics",
+    "kpi",
+    "widgets",
+    "admin",
+    "aggregates",
+    "typescript"
+  ],
+  "homepage": "https://github.com/vishwajit-vm/strutvane-dashboards#readme",
+  "bugs": {
+    "url": "https://github.com/vishwajit-vm/strutvane-dashboards/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vishwajit-vm/strutvane-dashboards.git"
+  },
+  "license": "MIT",
+  "author": "The Strutvane Authors",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    },
+    "./server": {
+      "types": "./dist/server.d.mts",
+      "default": "./dist/server.mjs"
+    },
+    "./provider": {
+      "types": "./dist/provider.d.mts",
+      "default": "./dist/provider.mjs"
+    },
+    "./installer": {
+      "types": "./dist/installer.d.mts",
+      "default": "./dist/installer.mjs"
+    },
+    "./commands": {
+      "types": "./dist/commands.d.mts",
+      "default": "./dist/commands.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24.3"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "build": "tsdown",
+    "ci": "biome check . && tsc --noEmit && vitest run --coverage && tsdown",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "release": "changeset publish",
+    "test:perf": "vitest run --config vitest.perf.config.ts"
+  },
+  "peerDependencies": {
+    "@strutvane/framework": "^0.4.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.7",
+    "@changesets/cli": "3.0.3",
+    "@electric-sql/pglite": "0.5.16",
+    "@strutvane/framework": "0.4.1",
+    "@types/node": "24.19.2",
+    "@vitest/coverage-v8": "5.1.0",
+    "tsdown": "0.23.7",
+    "typescript": "6.0.3",
+    "vitest": "5.1.0"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "npm",
+      "version": ">=11.19.0",
+      "onFail": "error"
+    }
+  },
+  "strutvane": {
+    "id": "dashboards",
+    "name": "Dashboards",
+    "description": "Admin dashboards: stat cards, trends and top-N tables computed safely on the server.",
+    "category": "data",
+    "tags": [
+      "dashboards",
+      "metrics",
+      "kpi",
+      "widgets"
+    ],
+    "compat": "^0.4.0",
+    "installer": "./dist/installer.mjs",
+    "docs": "https://github.com/vishwajit-vm/strutvane-dashboards#readme",
+    "commands": "./dist/commands.mjs"
+  },
+  "allowScripts": {
+    "esbuild@0.18.20": true,
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.2": true,
+    "fsevents@2.3.3": false
+  }
+}
