@@ -47,7 +47,13 @@ import {
   type WidgetSummary,
 } from '../shared/contract.ts'
 import { DASHBOARDS_MESSAGES_EN, type MessageCatalog } from '../shared/messages.ts'
-import { type Dashboard, type ResolvedWidget, resolveWidget, type Widget } from './define.ts'
+import {
+  type Dashboard,
+  DashboardsDefinitionError,
+  type ResolvedWidget,
+  resolveWidget,
+  type Widget,
+} from './define.ts'
 import { computeWidget, DEFAULT_MAX_ROWS } from './engine.ts'
 import {
   createLimiter,
@@ -395,7 +401,8 @@ function toProblem(error: unknown, logger: Logger | undefined): DashboardsProble
   }
   logger?.error('dashboards.widget_failed', {
     error: errorName(error),
-    message: error instanceof Error ? error.message : String(error),
+    // Only definition errors carry a message worth logging; a driver error may quote row values.
+    ...(error instanceof DashboardsDefinitionError ? { message: error.message } : {}),
   })
   return new DashboardsProblem('internal_error')
 }

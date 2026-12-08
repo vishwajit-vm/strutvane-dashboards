@@ -30,6 +30,12 @@ import {
 } from './support/fixture.ts'
 import { sales } from './support/http.ts'
 
+/** The hook's answer (fails the test when the hook did not answer). */
+function answered(response: Response | undefined): Response {
+  if (response === undefined) throw new Error('the dashboards hook did not answer')
+  return response
+}
+
 interface Booted {
   readonly ask: (url: string, actor?: typeof USER | null) => Promise<Response | undefined>
   readonly warnings: string[]
@@ -106,7 +112,9 @@ describe('dashboards provider', () => {
     })
     const response = await app.ask('http://app.test/api/_dashboards')
     expect(response?.status).toBe(200)
-    expect(((await response?.json()) as { dashboards: unknown[] }).dashboards).toHaveLength(1)
+    expect(
+      ((await answered(response).json()) as { dashboards: unknown[] }).dashboards,
+    ).toHaveLength(1)
   })
 
   test('answers widget data with the resolved actor and tenant; other paths pass through', async () => {
@@ -116,7 +124,7 @@ describe('dashboards provider', () => {
     })
     const response = await app.ask('http://app.test/api/_dashboards/sales/widgets/invoices')
     expect(response?.status).toBe(200)
-    expect(((await response?.json()) as { value: number }).value).toBe(1)
+    expect(((await answered(response).json()) as { value: number }).value).toBe(1)
     expect(await app.ask('http://app.test/api/users')).toBeUndefined()
     expect((await app.ask('http://app.test/api/_dashboards', null))?.status).toBe(401)
   })

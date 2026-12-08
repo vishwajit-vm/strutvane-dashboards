@@ -139,7 +139,6 @@ export async function openEngine(engine: EngineName): Promise<Connection> {
       )`)
     }
   })
-  // biome-ignore lint/correctness/useHookAtTopLevel: the ORM's connection setter, not a React hook
   useConnection(connection)
   return connection
 }
