@@ -1,0 +1,48 @@
+/**
+ * Every sentence the package sends, in one catalog (RFC-0003: messages come from catalogs, never
+ * hard-coded). Apps translate by passing a partial catalog over this one; keys are stable, and the
+ * last segment of a `dashboards.issue.*` key is the issue `code` clients react to.
+ *
+ * Placeholders are `{name}`; a missing parameter stays visible as `{name}` rather than becoming
+ * "undefined". Browser-safe.
+ *
+ * @module
+ */
+
+/** A message catalog: key → text with `{placeholders}`. */
+export type MessageCatalog = Readonly<Record<string, string>>
+
+/** The English catalog. */
+export const DASHBOARDS_MESSAGES_EN: MessageCatalog = Object.freeze({
+  'dashboards.problem.not_found': 'There is no dashboard or widget with this name.',
+  'dashboards.problem.forbidden': 'You may not view this dashboard or widget.',
+  'dashboards.problem.unauthenticated': 'Sign in to view dashboards.',
+  'dashboards.problem.validation_failed': 'The dashboard request has invalid parameters.',
+  'dashboards.problem.method_not_allowed': 'Dashboards can only be read (GET).',
+  'dashboards.problem.payload_too_large':
+    'This widget covers too many records to compute. Choose a shorter period.',
+  'dashboards.problem.rate_limited': 'Too many dashboard requests. Wait a moment and try again.',
+  'dashboards.problem.service_unavailable':
+    'The widget took too long or the server is busy. Try again shortly.',
+  'dashboards.problem.internal_error': 'The widget could not be computed. The error was logged.',
+  'dashboards.issue.unknown_parameter': '"{parameter}" is not a widget parameter. Use period.',
+  'dashboards.issue.repeated_parameter': '"{parameter}" was given more than once. Give it once.',
+  'dashboards.issue.period_not_allowed': 'period must be one of: {allowed}.',
+})
+
+/**
+ * Fill a message's `{placeholders}`.
+ *
+ * @example
+ * formatMessage('dashboards.issue.period_not_allowed', { allowed: '7d, 30d' }) // 'period must be one of: 7d, 30d.'
+ */
+export function formatMessage(
+  key: string,
+  params: Readonly<Record<string, string | number>> = {},
+  catalog: MessageCatalog = DASHBOARDS_MESSAGES_EN,
+): string {
+  const template = catalog[key] ?? DASHBOARDS_MESSAGES_EN[key] ?? key
+  return template.replace(/\{([A-Za-z0-9_]+)\}/g, (whole, name: string) =>
+    Object.hasOwn(params, name) ? String(params[name]) : whole,
+  )
+}

@@ -1,0 +1,562 @@
+/**
+ * The HTTP side: three read-only JSON endpoints under the base path (default `/api/_dashboards`),
+ * answered from the `http.onRequest` hook with the actor and tenant the identity layer resolved.
+ *
+ * | Request | Answer |
+ * |---|---|
+ * | `GET {base}` | the dashboards the actor may open |
+ * | `GET {base}/{dashboard}` | its layout, with only the widgets the actor may see |
+ * | `GET {base}/{dashboard}/widgets/{widget}?period=30d` | one widget's data |
+ *
+ * Access, deny by default at every step:
+ * 1. **no actor → 401**, always (there are no public dashboards);
+ * 2. **the dashboard's permission** (`can(actor, dashboard.permission)`): without it the dashboard
+ *    doesn't exist for this actor (absent from the list, 404 on its URLs: no enumeration);
+ * 3. **each widget's model**, by BOTH authorities, and denied when either denies:
+ *    - the model's **class policy** (`./policy.ts`), as the framework's CRUD API authorizes it:
+ *      `viewAny`, the list scope ANDed into the query, the readable fields bounding every column
+ *      the widget reads, and a record-reading `view` asked per row;
+ *    - the **PermissionProvider**: `can(<resource>.viewAny)` or a `viewAny` row filter that is not
+ *      FALSE, that row filter ANDed in too, and, when it reports readable fields
+ *      (`filterableFields`) for the resource, every column among them. An empty set is read as
+ *      "no field rules from this provider" (`@strutvane/auth` 0.4 answers it for resources without
+ *      an auth policy); the class policy's readable fields still apply (RFC, open question 5).
+ *    A widget the actor may not see answers 404, the same as one that doesn't exist.
+ *
+ * These endpoints are answered from the `http.onRequest` hook, before route middleware, so the
+ * app's `throttle:api` doesn't apply: every request (list, layout, data) counts against this
+ * package's own per-actor rate limit, and permission decisions are memoised within one request.
+ *
+ * Results are cached (when a cache store is given) inside the tenant scope, under a key that hashes
+ * the tenant, the whole actor (id, type, roles and attributes, so a filter that refers to an actor
+ * attribute is keyed by its value) and the exact row filter, so one actor's numbers are never
+ * served to another. Every response is `Cache-Control: private, no-store` for HTTP caches.
+ *
+ * Failure scenarios: an unknown parameter or period → 422 listing every issue; too many rows →
+ * 422 asking for a shorter period; rate limit or too many requests in flight → 429; overload, a
+ * slow request (access checks and cache included) or a client that went away → 503; a tenancy
+ * error or a policy that can't compile → 403/500 (fail closed) with a log line; a PermissionProvider
+ * that throws → 500, logged, never "allowed".
+ *
+ * @module
+ */
+import { createHash } from 'node:crypto'
+import type {
+  Actor,
+  Logger,
+  Permission,
+  PermissionProvider,
+  QueryFilter,
+} from '@strutvane/framework/contracts'
+import {
+  runWithTenant,
+  TenantRequiredError,
+  TenantScopeMissingError,
+} from '@strutvane/framework/database'
+import {
+  type DashboardList,
+  type DashboardSummary,
+  type DashboardView,
+  DEFAULT_BASE_PATH,
+  type PeriodSpec,
+  WIRE_VERSION,
+  type WidgetData,
+  type WidgetSummary,
+} from '../shared/contract.ts'
+import { DASHBOARDS_MESSAGES_EN, type MessageCatalog } from '../shared/messages.ts'
+import {
+  type Dashboard,
+  DashboardsDefinitionError,
+  type ResolvedWidget,
+  resolveWidget,
+  type Widget,
+} from './define.ts'
+import { computeWidget, DEFAULT_MAX_ROWS } from './engine.ts'
+import {
+  createLimiter,
+  DEFAULT_MAX_CONCURRENT,
+  DEFAULT_RATE_LIMIT,
+  DEFAULT_TIMEOUT_MS,
+} from './limiter.ts'
+import { type DashboardsPolicies, type PolicyAccess, policyAccess } from './policy.ts'
+import { DashboardsProblem, issue, problemResponse } from './problems.ts'
+
+/** Seconds a widget result is cached by default (0 turns caching off). */
+export const DEFAULT_CACHE_TTL = 60
+
+/** The slice of a framework cache store the handler uses. */
+export interface DashboardsCache {
+  get(key: string): Promise<unknown>
+  put(key: string, value: unknown, ttlSeconds?: number): Promise<void>
+}
+
+/** Who is asking: what the identity layer resolved for this request. */
+export interface DashboardsRequestContext {
+  readonly actor: Actor | null
+  readonly tenantId?: string
+}
+
+/** What {@link createDashboardsHandler} takes. */
+export interface DashboardsHandlerOptions {
+  readonly dashboards: readonly Dashboard[]
+  /** Decides every permission (`@strutvane/auth`, or any implementation). */
+  readonly permissions: PermissionProvider
+  /**
+   * The app's class policies (the framework's `PolicyRegistry`). Without it every widget is
+   * hidden (fail closed): the CRUD API authorizes through these, so dashboards must too.
+   */
+  readonly policies?: DashboardsPolicies
+  /** URL prefix. Default {@link DEFAULT_BASE_PATH}. */
+  readonly basePath?: string
+  readonly logger?: Logger
+  readonly cache?: DashboardsCache
+  /** Seconds to cache a widget result. Default {@link DEFAULT_CACHE_TTL}. */
+  readonly cacheTtl?: number
+  /** The most rows one widget may read. Default {@link DEFAULT_MAX_ROWS}. */
+  readonly maxRows?: number
+  /** Requests (every endpoint) per actor per minute, or `false`. Default {@link DEFAULT_RATE_LIMIT}. */
+  readonly rateLimit?: number | false
+  readonly maxConcurrent?: number
+  readonly timeoutMs?: number
+  /** The clock (tests pass a fixed one). */
+  readonly now?: () => Date
+  /** Messages over the English catalog (translations). */
+  readonly messages?: MessageCatalog
+}
+
+/** The handler the provider plugs into `http.onRequest`. */
+export interface DashboardsHandler {
+  readonly basePath: string
+  /** Is this request for the dashboards endpoints? */
+  matches(request: Request): boolean
+  /** Answer a request (call only when {@link DashboardsHandler.matches} is true). */
+  fetch(request: Request, context: DashboardsRequestContext): Promise<Response>
+}
+
+const DASHBOARD_SEGMENT = /^[a-z][a-z0-9_-]{0,63}$/
+const WIDGET_SEGMENT = /^[a-z][a-z0-9_]{0,63}$/
+const MAX_ISSUES = 10
+
+/**
+ * Create the dashboards handler.
+ *
+ * @example
+ * const handler = createDashboardsHandler({ dashboards: [sales], permissions })
+ * const response = await handler.fetch(request, { actor, tenantId })
+ */
+export function createDashboardsHandler(options: DashboardsHandlerOptions): DashboardsHandler {
+  const basePath = options.basePath ?? DEFAULT_BASE_PATH
+  const catalog = { ...DASHBOARDS_MESSAGES_EN, ...options.messages }
+  const permissions = options.permissions
+  const policies = options.policies
+  const byName = new Map(options.dashboards.map((d) => [d.name, d]))
+  const cacheTtl = options.cacheTtl ?? DEFAULT_CACHE_TTL
+  const maxRows = options.maxRows ?? DEFAULT_MAX_ROWS
+  const now = options.now ?? (() => new Date())
+  const limiter = createLimiter({
+    rateLimit: options.rateLimit ?? DEFAULT_RATE_LIMIT,
+    maxConcurrent: options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT,
+    timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+  })
+
+  const summary = (d: Dashboard): DashboardSummary => ({
+    name: d.name,
+    label: d.label,
+    description: d.description,
+    icon: d.icon,
+    order: d.order,
+  })
+
+  /**
+   * The decisions of one request, memoised: a layout asks the same `can` / `filterFor` /
+   * `filterableFields` / policy questions for many widgets, and must not hit the permission store
+   * (or the policy files) once per widget.
+   */
+  const decisions = (actor: Actor): Decisions => {
+    const memo = new Map<string, Promise<unknown>>()
+    const once = <T>(key: string, ask: () => Promise<T>): Promise<T> => {
+      const known = memo.get(key)
+      if (known !== undefined) return known as Promise<T>
+      const asked = ask()
+      memo.set(key, asked)
+      return asked
+    }
+    return {
+      can: (permission) =>
+        once(`can|${permission}`, async () => (await permissions.can(actor, permission)).allowed),
+      filterFor: (permission, resource) =>
+        once(`filter|${permission}|${resource}`, () =>
+          permissions.filterFor(actor, permission, resource),
+        ),
+      fields: (resource) =>
+        once(`fields|${resource}`, async () =>
+          permissions.filterableFields === undefined
+            ? undefined
+            : permissions.filterableFields(actor, resource),
+        ),
+      policy: (resolved) =>
+        policies === undefined
+          ? Promise.resolve(undefined)
+          : once(`policy|${modelKey(resolved.widget.model)}`, () =>
+              policyAccess(policies, resolved.widget.model, actor),
+            ),
+    }
+  }
+
+  /** The dashboard, or 404 when it doesn't exist or the actor may not open it (same answer). */
+  const openable = async (ask: Decisions, name: string): Promise<Dashboard> => {
+    const dashboard = DASHBOARD_SEGMENT.test(name) ? byName.get(name) : undefined
+    if (dashboard === undefined || !(await ask.can(dashboard.permission)))
+      throw new DashboardsProblem('not_found')
+    return dashboard
+  }
+
+  /**
+   * What the actor may see of a widget's model, or `undefined` when either authority refuses:
+   * the class policy (as the CRUD API) AND the PermissionProvider.
+   */
+  const access = async (
+    ask: Decisions,
+    resolved: ResolvedWidget,
+  ): Promise<WidgetAccess | undefined> => {
+    const policy = await ask.policy(resolved)
+    if (policy === undefined) return undefined
+    const readable = policy.readable
+    if (readable !== undefined && resolved.columns.some((name) => !readable.has(name)))
+      return undefined
+    const resource = resolved.widget.resource
+    const permission = `${resource}.viewAny` as const
+    const [allowed, filter] = await Promise.all([
+      ask.can(permission),
+      ask.filterFor(permission, resource),
+    ])
+    if (!allowed && filter.op === 'false') return undefined
+    if (resolved.columns.length > 0) {
+      const fields = await ask.fields(resource)
+      // An empty set means "no field rules from this provider" (see the module doc); the class
+      // policy's readable fields were checked above either way.
+      if (
+        fields !== undefined &&
+        fields.size > 0 &&
+        resolved.columns.some((name) => !fields.has(name))
+      )
+        return undefined
+    }
+    return { filter: andFilters(policy.filter, filter), view: policy.view }
+  }
+
+  const widgetSummary = (d: Dashboard, w: Widget): WidgetSummary => ({
+    name: w.name,
+    kind: w.kind,
+    label: w.label,
+    description: w.description,
+    span: w.span,
+    fn: w.fn,
+    periods: w.periods,
+    interval: w.interval ?? null,
+    format: w.format,
+    href: `${basePath}/${d.name}/widgets/${w.name}`,
+  })
+
+  const list = async (ask: Decisions): Promise<DashboardList> => {
+    const visible: DashboardSummary[] = []
+    for (const dashboard of options.dashboards)
+      if (await ask.can(dashboard.permission)) visible.push(summary(dashboard))
+    visible.sort((a, b) => a.order - b.order || (a.label < b.label ? -1 : 1))
+    return { version: WIRE_VERSION, dashboards: visible }
+  }
+
+  const layout = async (ask: Decisions, name: string): Promise<DashboardView> => {
+    const dashboard = await openable(ask, name)
+    const widgets: WidgetSummary[] = []
+    for (const widget of dashboard.widgets)
+      if ((await access(ask, resolveWidget(widget))) !== undefined)
+        widgets.push(widgetSummary(dashboard, widget))
+    return { version: WIRE_VERSION, dashboard: summary(dashboard), widgets }
+  }
+
+  const data = async (
+    ask: Decisions,
+    request: DataRequest,
+    signal: AbortSignal,
+  ): Promise<WidgetData> => {
+    const { actor, context } = request
+    const dashboard = await openable(ask, request.dashboard)
+    const widget = WIDGET_SEGMENT.test(request.widget)
+      ? dashboard.widgets.find((w) => w.name === request.widget)
+      : undefined
+    if (widget === undefined) throw new DashboardsProblem('not_found')
+    const resolved = resolveWidget(widget)
+    // Access before anything about the widget is read: a hidden widget answers exactly like a
+    // missing one (404), whatever the query says.
+    const scope = await access(ask, resolved)
+    if (scope === undefined) throw new DashboardsProblem('not_found')
+    const period = readPeriod(widget, request.query, catalog)
+    const key = cacheKey(context, actor, scope.filter, dashboard.name, widget.name, period)
+    const cache = cacheTtl > 0 ? options.cache : undefined
+    // The cache is read and written inside the tenant scope, like the computation.
+    const pipeline = async (): Promise<WidgetData> => {
+      if (cache !== undefined) {
+        const hit = await readCache(cache, key, options.logger)
+        if (hit !== undefined) return hit
+      }
+      const result = await limiter.compute({
+        actorKey: actorKeyOf(actor),
+        key,
+        signal,
+        work: (computeSignal) =>
+          computeWidget(dashboard.name, resolved, period, {
+            actor,
+            filter: scope.filter,
+            view: scope.view,
+            maxRows,
+            now: now(),
+            signal: computeSignal,
+          }),
+      })
+      if (cache !== undefined) await writeCache(cache, key, result, cacheTtl, options.logger)
+      return result
+    }
+    return context.tenantId === undefined ? pipeline() : runWithTenant(context.tenantId, pipeline)
+  }
+
+  const route = async (request: Request, context: DashboardsRequestContext): Promise<unknown> => {
+    if (request.method !== 'GET') throw new DashboardsProblem('method_not_allowed')
+    const actor = context.actor
+    if (actor === null) throw new DashboardsProblem('unauthenticated')
+    // Every endpoint counts: route middleware (`throttle:api`) never runs for these.
+    limiter.hit(actorKeyOf(actor))
+    const url = new URL(request.url)
+    const rest = url.pathname.slice(basePath.length).replace(/\/$/, '')
+    const segments = rest === '' ? [] : rest.slice(1).split('/')
+    const [first, second, third, ...extra] = segments
+    return limiter.within(request.signal, async (signal) => {
+      const ask = decisions(actor)
+      if (first === undefined) {
+        rejectParameters(url.searchParams, [], catalog)
+        return list(ask)
+      }
+      if (second === undefined) {
+        rejectParameters(url.searchParams, [], catalog)
+        return layout(ask, first)
+      }
+      if (second === 'widgets' && third !== undefined && extra.length === 0)
+        return data(
+          ask,
+          { actor, context, dashboard: first, widget: third, query: url.searchParams },
+          signal,
+        )
+      throw new DashboardsProblem('not_found')
+    })
+  }
+
+  return {
+    basePath,
+    matches(request) {
+      const path = new URL(request.url).pathname
+      return path === basePath || path.startsWith(`${basePath}/`)
+    },
+    async fetch(request, context) {
+      try {
+        const body = await route(request, context)
+        return new Response(JSON.stringify(body), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'private, no-store',
+            'x-content-type-options': 'nosniff',
+          },
+        })
+      } catch (error) {
+        return problemResponse(toProblem(error, options.logger), catalog)
+      }
+    },
+  }
+}
+
+/** The single allowed `period` (default: the widget's first), or a 422 listing every issue. */
+function readPeriod(
+  widget: Widget,
+  query: URLSearchParams,
+  catalog: MessageCatalog,
+): PeriodSpec | undefined {
+  rejectParameters(query, widget.periods.length > 0 ? ['period'] : [], catalog)
+  const values = query.getAll('period')
+  if (values.length === 0) return widget.periods[0]
+  const value = values[0]
+  const match = widget.periods.find((p) => p === value)
+  if (match === undefined)
+    throw new DashboardsProblem('validation_failed', [
+      issue(
+        'period',
+        'dashboards.issue.period_not_allowed',
+        { allowed: widget.periods.join(', ') },
+        catalog,
+      ),
+    ])
+  return match
+}
+
+/** 422 for any parameter not in `allowed`, or given twice. */
+function rejectParameters(
+  query: URLSearchParams,
+  allowed: readonly string[],
+  catalog: MessageCatalog,
+): void {
+  const issues = []
+  const seen = new Set<string>()
+  for (const name of query.keys()) {
+    if (issues.length >= MAX_ISSUES) break
+    // The name is echoed back in the message: cap it so a huge parameter isn't reflected whole.
+    const shown = name.length > 40 ? `${name.slice(0, 40)}…` : name
+    if (!allowed.includes(name))
+      issues.push(issue(shown, 'dashboards.issue.unknown_parameter', { parameter: shown }, catalog))
+    else if (seen.has(name))
+      issues.push(
+        issue(shown, 'dashboards.issue.repeated_parameter', { parameter: shown }, catalog),
+      )
+    seen.add(name)
+  }
+  if (issues.length > 0) throw new DashboardsProblem('validation_failed', issues)
+}
+
+/**
+ * The cache key: a hash of everything the result depends on, so two requests share an entry only
+ * if they'd compute the same numbers anyway (and never across tenants):
+ * - the tenant;
+ * - the whole actor: id, type, tenant, roles and attributes. A row filter may refer to the actor
+ *   (`{ $actor: 'attrs.region' }`) and a policy's per-row `view` may read any of it, so the key
+ *   holds the values those references bind to, not just the actor's id;
+ * - the exact row filter (class-policy scope AND provider filter), dashboard, widget and period.
+ */
+function cacheKey(
+  context: DashboardsRequestContext,
+  actor: Actor,
+  filter: QueryFilter,
+  dashboard: string,
+  widget: string,
+  period: PeriodSpec | undefined,
+): string {
+  const hash = createHash('sha256')
+    .update(
+      JSON.stringify([
+        context.tenantId ?? null,
+        actor.type,
+        actor.id,
+        Reflect.get(actor, 'tenantId') ?? null,
+        [...actor.roles].sort(),
+        actor.attrs,
+        filter,
+        dashboard,
+        widget,
+        period ?? null,
+      ]),
+    )
+    .digest('hex')
+  return `dashboards:v${WIRE_VERSION}:${hash}`
+}
+
+/** The rate-limit and in-flight key of an actor. */
+function actorKeyOf(actor: Actor): string {
+  return `${actor.type}:${actor.id}`
+}
+
+/** One memo key per model class (two classes may share a name; their identity differs). */
+const MODEL_KEYS = new WeakMap<object, string>()
+let modelKeySeq = 0
+function modelKey(model: object): string {
+  let key = MODEL_KEYS.get(model)
+  if (key === undefined) {
+    modelKeySeq += 1
+    key = String(modelKeySeq)
+    MODEL_KEYS.set(model, key)
+  }
+  return key
+}
+
+/** Both filters must hold (constant TRUE members dropped, FALSE wins). */
+function andFilters(a: QueryFilter, b: QueryFilter): QueryFilter {
+  if (a.op === 'false' || b.op === 'false') return { op: 'false' }
+  if (a.op === 'true') return b
+  if (b.op === 'true') return a
+  return { op: 'and', filters: [a, b] }
+}
+
+/** What one widget may read: the combined row filter and the per-row `view`, if any. */
+interface WidgetAccess {
+  readonly filter: QueryFilter
+  readonly view: ((row: object) => Promise<boolean>) | undefined
+}
+
+/** The memoised decisions of one request. */
+interface Decisions {
+  can(permission: Permission): Promise<boolean>
+  filterFor(permission: Permission, resource: string): Promise<QueryFilter>
+  fields(resource: string): Promise<ReadonlySet<string> | undefined>
+  policy(resolved: ResolvedWidget): Promise<PolicyAccess | undefined>
+}
+
+/** A widget data request, as the router parsed it. */
+interface DataRequest {
+  readonly actor: Actor
+  readonly context: DashboardsRequestContext
+  readonly dashboard: string
+  readonly widget: string
+  readonly query: URLSearchParams
+}
+
+async function readCache(
+  cache: DashboardsCache,
+  key: string,
+  logger: Logger | undefined,
+): Promise<WidgetData | undefined> {
+  try {
+    const value = await cache.get(key)
+    if (typeof value === 'string') {
+      const parsed: unknown = JSON.parse(value)
+      if (
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        Reflect.get(parsed, 'version') === WIRE_VERSION
+      )
+        return parsed as WidgetData
+    }
+  } catch (error) {
+    // A broken cache must never break the dashboard: compute instead.
+    logger?.warn('dashboards.cache_read_failed', { error: errorName(error) })
+  }
+  return undefined
+}
+
+async function writeCache(
+  cache: DashboardsCache,
+  key: string,
+  value: WidgetData,
+  ttl: number,
+  logger: Logger | undefined,
+): Promise<void> {
+  try {
+    await cache.put(key, JSON.stringify(value), ttl)
+  } catch (error) {
+    logger?.warn('dashboards.cache_write_failed', { error: errorName(error) })
+  }
+}
+
+/** Map any error to a problem; unexpected ones are logged and answered 500 (fail closed). */
+function toProblem(error: unknown, logger: Logger | undefined): DashboardsProblem {
+  if (error instanceof DashboardsProblem) return error
+  if (error instanceof TenantRequiredError || error instanceof TenantScopeMissingError) {
+    logger?.warn('dashboards.tenancy_refused', { error: errorName(error) })
+    return new DashboardsProblem('forbidden')
+  }
+  logger?.error('dashboards.widget_failed', {
+    error: errorName(error),
+    // Only definition errors carry a message worth logging; a driver error may quote row values.
+    ...(error instanceof DashboardsDefinitionError ? { message: error.message } : {}),
+  })
+  return new DashboardsProblem('internal_error')
+}
+
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error
+}
