@@ -1,0 +1,154 @@
+/**
+ * `node strut make:dashboard <name>` (package.json `strutvane.commands`): writes
+ * `app/dashboards/<name>.ts` with a starter dashboard and lists it in `app/dashboards/index.ts`.
+ *
+ * Like every `make:` command it never overwrites the developer's file (exit 4, "conflict"), and it
+ * edits the index only when it has the shape the installer wrote (`export const dashboards … = [
+ * … ]`); otherwise it prints the two lines to add by hand rather than guessing.
+ *
+ * @module
+ */
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { type AnyCommand, defineCommand, EXIT } from '@strutvane/framework/console'
+
+const NAME = /^[a-z][a-z0-9_-]{0,63}$/
+
+/**
+ * The local identifier for a dashboard name: `sales-pipeline` → `salesPipeline`.
+ *
+ * @example
+ * identifierFor('sales_pipeline') // 'salesPipeline'
+ */
+export function identifierFor(name: string): string {
+  return name.replace(/[-_]+([a-z0-9])/g, (_, c: string) => c.toUpperCase())
+}
+
+/**
+ * The starter file for a dashboard.
+ *
+ * @example
+ * dashboardTemplate('sales')
+ */
+export function dashboardTemplate(name: string): string {
+  const label = name
+    .split(/[-_]+/)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ')
+  return `// The "${label}" dashboard. Widgets: stat (one number, optionally vs the previous period),
+// trend (per hour/day/week/month) and table (top N groups). Every widget reads through your model,
+// so the tenant scope and the <table>.viewAny row filter apply.
+// Add count, sum, stat, trend or table to this import as you add widgets.
+import { type Dashboard, defineDashboard } from '@strutvane/dashboards/server'
+// import { Invoice } from '../models/invoice.ts'
+
+export const ${identifierFor(name)}: Dashboard = defineDashboard({
+  name: '${name}',
+  label: '${label}',
+  permission: 'dashboards.${name}',
+  widgets: [
+    // stat({ name: 'invoices', label: 'Invoices', model: Invoice, aggregate: count(),
+    //   dateField: 'created_at', periods: ['30d', '7d'], compare: true }),
+  ],
+})
+
+`
+}
+
+const INDEX_ARRAY = /(\bexport\s+const\s+dashboards\b[^=]*=\s*\[)([^[\]]*)(\])/g
+
+/**
+ * List a dashboard in `app/dashboards/index.ts`.
+ *
+ * @returns the edited source, the same source when it is already listed, or `undefined` when the
+ *   file doesn't have exactly one `export const dashboards … = [ … ]`
+ *
+ * @example
+ * addToIndex("export const dashboards: readonly Dashboard[] = []\n", 'sales')
+ */
+export function addToIndex(source: string, name: string): string | undefined {
+  const local = identifierFor(name)
+  const specifier = `./${name}.ts`
+  if (source.includes(`'${specifier}'`)) return source
+  const matches = [...source.matchAll(INDEX_ARRAY)]
+  const match = matches[0]
+  if (matches.length !== 1 || match === undefined) return undefined
+  const [whole, open = '', body = '', close = ''] = match
+  const trimmed = body.trim()
+  const items = trimmed === '' ? local : `${trimmed.replace(/,$/, '')}, ${local}`
+  const edited = `${source.slice(0, match.index)}${open}${items}${close}${source.slice(match.index + whole.length)}`
+  const importLine = `import { ${local} } from '${specifier}'\n`
+  const imports = [...edited.matchAll(/^import\b[^'"]*['"][^'"\n]+['"][^\n]*\n/gm)]
+  const last = imports.at(-1)
+  if (last === undefined) return `${importLine}${edited}`
+  const at = last.index + last[0].length
+  return `${edited.slice(0, at)}${importLine}${edited.slice(at)}`
+}
+
+async function readIfExists(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, 'utf8')
+  } catch (error) {
+    if (error instanceof Error && Reflect.get(error, 'code') === 'ENOENT') return undefined
+    throw error
+  }
+}
+
+/**
+ * The commands this package adds.
+ *
+ * @example
+ * export default dashboardsCommands()
+ */
+export function dashboardsCommands(): AnyCommand[] {
+  const make = defineCommand({
+    name: 'make:dashboard',
+    description: 'Create a dashboard in app/dashboards',
+    details:
+      'Writes app/dashboards/<name>.ts with a starter dashboard and lists it in app/dashboards/index.ts. Never overwrites an existing file.',
+    args: { name: { description: 'Lowercase letters, digits, - and _', required: true } },
+    examples: ['node strut make:dashboard sales'],
+    requiresProject: true,
+    async run(ctx) {
+      const name = ctx.args.name
+      if (!NAME.test(name)) {
+        ctx.out.warn(
+          `"${name}" is not a dashboard name. Use lowercase letters, digits, - and _, starting with a letter.`,
+        )
+        return { exitCode: EXIT.USAGE }
+      }
+      const root = ctx.requireProject().root
+      const file = join(root, 'app', 'dashboards', `${name}.ts`)
+      if ((await readIfExists(file)) !== undefined) {
+        ctx.out.warn(`app/dashboards/${name}.ts already exists; nothing was changed.`)
+        return { exitCode: EXIT.CONFLICT }
+      }
+      if (ctx.globals.dryRun) {
+        ctx.out.info(
+          `Would create app/dashboards/${name}.ts and list it in app/dashboards/index.ts.`,
+        )
+        return { data: { file: `app/dashboards/${name}.ts`, dryRun: true } }
+      }
+      await mkdir(dirname(file), { recursive: true })
+      await writeFile(file, dashboardTemplate(name), { flag: 'wx' })
+      const indexPath = join(root, 'app', 'dashboards', 'index.ts')
+      const index = await readIfExists(indexPath)
+      const edited = index === undefined ? undefined : addToIndex(index, name)
+      if (edited === undefined) {
+        ctx.out.warn(
+          `List it yourself in app/dashboards/index.ts: import { ${identifierFor(name)} } from './${name}.ts', and add ${identifierFor(name)} to the dashboards array.`,
+        )
+      } else if (index !== undefined && edited !== index) {
+        await writeFile(indexPath, edited)
+      }
+      ctx.out.success(
+        `Created app/dashboards/${name}.ts. Grant dashboards.${name} to the roles that should see it.`,
+      )
+      return { data: { file: `app/dashboards/${name}.ts` } }
+    },
+  })
+  return [make]
+}
+
+const commands: AnyCommand[] = dashboardsCommands()
+export default commands

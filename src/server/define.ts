@@ -1,0 +1,515 @@
+/**
+ * The definition API: `defineDashboard` and the widget builders `stat`, `trend` and `table`, used
+ * in an app's `app/dashboards/*.ts`.
+ *
+ * Why definitions are code and not config: a widget names a model class, and the set of columns it
+ * may touch is fixed when the app is written, reviewed and type-checked. The client only ever picks
+ * a dashboard, a widget and one of the widget's declared periods, so no request can choose a
+ * column, an aggregate or a range the developer didn't declare. There is no way to pass SQL.
+ *
+ * Checks happen in two steps, both failing loudly with {@link DashboardsDefinitionError}:
+ * 1. **at definition** (import time): names, periods, limits and widget shapes;
+ * 2. **at resolution** ({@link resolveWidget}, at boot when the schema is registered, or on first
+ *    use): the columns exist on the model and have the right role (numeric for sum/avg/min/max,
+ *    date for periods and trends, a groupable column for tables), and none is hidden or secret.
+ *
+ * @module
+ */
+import type { Permission } from '@strutvane/framework/contracts'
+import type { ColumnOf, TableName } from '@strutvane/framework/database'
+import type {
+  AggregateFn,
+  BucketInterval,
+  PeriodSpec,
+  ValueFormat,
+  WidgetKind,
+} from '../shared/contract.ts'
+import {
+  coversInterval,
+  MAX_BUCKETS,
+  maxBucketsFor,
+  type Period,
+  parsePeriod,
+} from '../shared/period.ts'
+import { asModel, type DashboardModel, type WidgetColumn, widgetColumns } from './columns.ts'
+
+/** A definition mistake, found at import, boot or first use. The message says how to fix it. */
+export class DashboardsDefinitionError extends Error {
+  override readonly name = 'DashboardsDefinitionError'
+}
+
+/**
+ * The column names of a model class: the generated, typed names when the app has its
+ * `.strutvane/types` (so a typo fails to compile), any string for an untyped model.
+ */
+export type ColumnsOf<TModel> = TModel extends { readonly table: infer TTable extends TableName }
+  ? [ColumnOf<TTable>] extends [never]
+    ? string
+    : ColumnOf<TTable>
+  : string
+
+/** What a widget computes: a row count, or a function over one numeric column. */
+export type Aggregate<TColumn extends string = string> =
+  | { readonly fn: 'count' }
+  | { readonly fn: Exclude<AggregateFn, 'count'>; readonly field: TColumn }
+
+/**
+ * Count rows.
+ *
+ * @example
+ * stat({ name: 'invoices', label: 'Invoices', model: Invoice, aggregate: count() })
+ */
+export function count(): { readonly fn: 'count' } {
+  return { fn: 'count' }
+}
+
+/**
+ * Sum a numeric column (exact for integer and decimal columns).
+ *
+ * @example
+ * stat({ name: 'revenue', label: 'Revenue', model: Invoice, aggregate: sum('total') })
+ */
+export function sum<const TColumn extends string>(
+  field: TColumn,
+): { readonly fn: 'sum'; readonly field: TColumn } {
+  return { fn: 'sum', field }
+}
+
+/**
+ * Average a numeric column (rows where it is NULL don't count).
+ *
+ * @example
+ * avg('total')
+ */
+export function avg<const TColumn extends string>(
+  field: TColumn,
+): { readonly fn: 'avg'; readonly field: TColumn } {
+  return { fn: 'avg', field }
+}
+
+/**
+ * The smallest value of a numeric column.
+ *
+ * @example
+ * min('total')
+ */
+export function min<const TColumn extends string>(
+  field: TColumn,
+): { readonly fn: 'min'; readonly field: TColumn } {
+  return { fn: 'min', field }
+}
+
+/**
+ * The largest value of a numeric column.
+ *
+ * @example
+ * max('total')
+ */
+export function max<const TColumn extends string>(
+  field: TColumn,
+): { readonly fn: 'max'; readonly field: TColumn } {
+  return { fn: 'max', field }
+}
+
+/** What every widget declares. */
+interface WidgetBase<TModel extends DashboardModel> {
+  /** Stable id within the dashboard: lowercase letters, digits and `_`, starting with a letter. */
+  readonly name: string
+  readonly label: string
+  readonly description?: string
+  /** The model to read through the query builder (tenant scope, soft deletes, global scopes). */
+  readonly model: TModel
+  readonly aggregate: Aggregate<ColumnsOf<TModel>>
+  /**
+   * The permission resource: the actor needs `<resource>.viewAny` (or a non-empty row filter for
+   * it), and that row filter is applied. Default: the model's table, as the CRUD API uses.
+   */
+  readonly resource?: string
+  /** Grid columns to span, 1–12. Default 3 for stats, 6 for trends and tables. */
+  readonly span?: number
+  /** A formatting hint for the client. Default `number`. */
+  readonly format?: ValueFormat
+}
+
+/** A single value, optionally over a rolling period and compared with the period before. */
+export interface StatDefinition<TModel extends DashboardModel> extends WidgetBase<TModel> {
+  /**
+   * The date or timestamp column periods are measured on. Without it the stat is all-time and
+   * takes no `periods` or `compare`.
+   */
+  readonly dateField?: ColumnsOf<TModel>
+  /** The periods the client may choose; the first is the default. Needs `dateField`. */
+  readonly periods?: readonly PeriodSpec[]
+  /** Also compute the previous period of equal length and the relative change. Needs `dateField`. */
+  readonly compare?: boolean
+}
+
+/** A value per time bucket, every bucket of the window included. */
+export interface TrendDefinition<TModel extends DashboardModel> extends WidgetBase<TModel> {
+  readonly dateField: ColumnsOf<TModel>
+  readonly interval: BucketInterval
+  /** The periods the client may choose; the first is the default. */
+  readonly periods: readonly PeriodSpec[]
+}
+
+/** The top N groups of one column by the aggregate. */
+export interface TableDefinition<TModel extends DashboardModel> extends WidgetBase<TModel> {
+  /** An enum, boolean, foreign id, number or short string column. */
+  readonly groupBy: ColumnsOf<TModel>
+  /** Rows to return, 1–100. Default 10. */
+  readonly limit?: number
+  readonly dateField?: ColumnsOf<TModel>
+  readonly periods?: readonly PeriodSpec[]
+}
+
+/** A checked widget, as the engine and the handler use it (model-agnostic). */
+export interface Widget {
+  readonly kind: WidgetKind
+  readonly name: string
+  readonly label: string
+  readonly description: string | null
+  readonly model: DashboardModel
+  readonly resource: string
+  readonly fn: AggregateFn
+  /** The aggregated column (`undefined` for `count`). */
+  readonly field: string | undefined
+  readonly dateField: string | undefined
+  readonly groupBy: string | undefined
+  readonly interval: BucketInterval | undefined
+  readonly periods: readonly PeriodSpec[]
+  readonly compare: boolean
+  readonly limit: number
+  readonly span: number
+  readonly format: ValueFormat
+}
+
+/** A checked dashboard. */
+export interface Dashboard {
+  readonly name: string
+  readonly label: string
+  readonly description: string | null
+  /** Checked with `PermissionProvider.can(actor, permission)`; deny by default. */
+  readonly permission: Permission
+  readonly icon: string
+  readonly order: number
+  readonly widgets: readonly Widget[]
+}
+
+/** What {@link defineDashboard} takes. */
+export interface DashboardDefinition {
+  /** Stable id, used in URLs: lowercase letters, digits, `_` and `-`, starting with a letter. */
+  readonly name: string
+  readonly label: string
+  readonly description?: string
+  /**
+   * The permission needed to open the dashboard, e.g. `dashboards.sales`. Required: there are no
+   * public dashboards (deny by default). Each widget also needs its model's `viewAny`.
+   */
+  readonly permission: Permission
+  /** Sidebar icon name. Default `layout-dashboard`. */
+  readonly icon?: string
+  /** Sidebar order. Default 100. */
+  readonly order?: number
+  readonly widgets: readonly Widget[]
+}
+
+const DASHBOARD_NAME = /^[a-z][a-z0-9_-]{0,63}$/
+const WIDGET_NAME = /^[a-z][a-z0-9_]{0,63}$/
+const PERMISSION = /^(\*|[A-Za-z0-9_-]+(\.[A-Za-z0-9_*-]+)+)$/
+const RESOURCE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
+const AGGREGATES: readonly string[] = ['count', 'sum', 'avg', 'min', 'max']
+const INTERVALS: readonly string[] = ['hour', 'day', 'week', 'month']
+const FORMATS: readonly string[] = ['number', 'currency', 'percent']
+const MAX_PERIODS = 12
+const MAX_WIDGETS = 50
+const MAX_LIMIT = 100
+
+function fail(where: string, message: string): never {
+  throw new DashboardsDefinitionError(`${where}: ${message}`)
+}
+
+function checkText(where: string, name: string, value: unknown, max = 200): void {
+  if (typeof value !== 'string' || value.trim() === '' || value.length > max)
+    fail(where, `${name} must be a non-empty string of at most ${max} characters.`)
+}
+
+function checkPeriods(where: string, periods: readonly string[]): readonly PeriodSpec[] {
+  if (!Array.isArray(periods) || periods.length === 0 || periods.length > MAX_PERIODS)
+    fail(where, `periods must list 1 to ${MAX_PERIODS} periods such as '7d', '30d', '12m'.`)
+  const seen = new Set<string>()
+  for (const spec of periods) {
+    if (typeof spec !== 'string' || parsePeriod(spec) === undefined)
+      fail(
+        where,
+        `"${String(spec)}" is not a period. Use a whole number and h, d, w, m or y (e.g. '30d'), at most ten years.`,
+      )
+    if (seen.has(spec)) fail(where, `period "${spec}" is listed twice.`)
+    seen.add(spec)
+  }
+  return Object.freeze([...periods]) as readonly PeriodSpec[]
+}
+
+function checkWhole(where: string, name: string, value: number, low: number, high: number): number {
+  if (!Number.isInteger(value) || value < low || value > high)
+    fail(where, `${name} must be a whole number from ${low} to ${high}.`)
+  return value
+}
+
+function checkColumnName(where: string, name: string, value: unknown): string {
+  if (typeof value !== 'string' || value === '') fail(where, `${name} must be a column name.`)
+  return value
+}
+
+type WidgetCore = Omit<
+  Widget,
+  'dateField' | 'groupBy' | 'interval' | 'periods' | 'compare' | 'limit'
+>
+
+function baseOf<TModel extends DashboardModel>(
+  kind: WidgetKind,
+  def: WidgetBase<TModel>,
+): WidgetCore {
+  const where = `widget "${String(def.name)}"`
+  if (typeof def.name !== 'string' || !WIDGET_NAME.test(def.name))
+    fail(where, 'name must be lowercase letters, digits and _, starting with a letter (max 64).')
+  checkText(where, 'label', def.label)
+  if (def.description !== undefined) checkText(where, 'description', def.description, 500)
+  asModel(def.model)
+  const resource = def.resource ?? String(Reflect.get(def.model, 'table'))
+  if (!RESOURCE.test(resource))
+    fail(where, `resource "${resource}" must be letters, digits, _ and - (max 64).`)
+  const aggregate: Aggregate = def.aggregate
+  if (typeof aggregate !== 'object' || aggregate === null || !AGGREGATES.includes(aggregate.fn))
+    fail(where, 'aggregate must be count(), sum(field), avg(field), min(field) or max(field).')
+  const field =
+    aggregate.fn === 'count'
+      ? undefined
+      : checkColumnName(where, `${aggregate.fn}() field`, aggregate.field)
+  const format = def.format ?? 'number'
+  if (!FORMATS.includes(format)) fail(where, 'format must be number, currency or percent.')
+  return {
+    kind,
+    name: def.name,
+    label: def.label,
+    description: def.description ?? null,
+    model: def.model,
+    resource,
+    fn: aggregate.fn,
+    field,
+    span: checkWhole(where, 'span', def.span ?? (kind === 'stat' ? 3 : 6), 1, 12),
+    format,
+  }
+}
+
+/**
+ * A stat card: one number, optionally over a rolling period with a comparison to the period
+ * before ("Revenue, last 30 days: 12,400, +8%").
+ *
+ * @example
+ * stat({ name: 'revenue', label: 'Revenue', model: Invoice, aggregate: sum('total'),
+ *   dateField: 'issued_on', periods: ['30d', '7d'], compare: true, format: 'currency' })
+ */
+export function stat<TModel extends DashboardModel>(def: StatDefinition<TModel>): Widget {
+  const base = baseOf('stat', def)
+  const where = `widget "${base.name}"`
+  if (def.dateField === undefined && (def.periods !== undefined || def.compare === true))
+    fail(where, 'periods and compare need a dateField (the column periods are measured on).')
+  const dateField =
+    def.dateField === undefined ? undefined : checkColumnName(where, 'dateField', def.dateField)
+  const periods = dateField === undefined ? [] : checkPeriods(where, def.periods ?? ['30d'])
+  return Object.freeze({
+    ...base,
+    dateField,
+    groupBy: undefined,
+    interval: undefined,
+    periods,
+    compare: def.compare === true,
+    limit: 1,
+  })
+}
+
+/**
+ * A trend: the aggregate per hour, day, week or month, every bucket included (empty ones as 0
+ * for counts and sums, `null` for avg/min/max).
+ *
+ * @example
+ * trend({ name: 'signups', label: 'Sign-ups', model: User, aggregate: count(),
+ *   dateField: 'created_at', interval: 'day', periods: ['30d', '90d'] })
+ */
+export function trend<TModel extends DashboardModel>(def: TrendDefinition<TModel>): Widget {
+  const base = baseOf('trend', def)
+  const where = `widget "${base.name}"`
+  if (!INTERVALS.includes(def.interval)) fail(where, 'interval must be hour, day, week or month.')
+  const dateField = checkColumnName(where, 'dateField', def.dateField)
+  const periods = checkPeriods(where, def.periods)
+  for (const spec of periods) {
+    const period = parsePeriod(spec) as Period
+    if (!coversInterval(period, def.interval))
+      fail(where, `period "${spec}" is shorter than one ${def.interval}.`)
+    if (maxBucketsFor(period, def.interval) > MAX_BUCKETS)
+      fail(
+        where,
+        `period "${spec}" by ${def.interval} could draw more than ${MAX_BUCKETS} buckets. Use a larger interval or a shorter period.`,
+      )
+  }
+  return Object.freeze({
+    ...base,
+    dateField,
+    groupBy: undefined,
+    interval: def.interval,
+    periods,
+    compare: false,
+    limit: 0,
+  })
+}
+
+/**
+ * A top-N table: the `limit` groups of `groupBy` with the largest aggregate.
+ *
+ * @example
+ * table({ name: 'by_status', label: 'Invoices by status', model: Invoice, aggregate: count(),
+ *   groupBy: 'status', limit: 5 })
+ */
+export function table<TModel extends DashboardModel>(def: TableDefinition<TModel>): Widget {
+  const base = baseOf('table', def)
+  const where = `widget "${base.name}"`
+  const groupBy = checkColumnName(where, 'groupBy', def.groupBy)
+  if (def.dateField === undefined && def.periods !== undefined)
+    fail(where, 'periods need a dateField (the column periods are measured on).')
+  const dateField =
+    def.dateField === undefined ? undefined : checkColumnName(where, 'dateField', def.dateField)
+  const periods = dateField === undefined ? [] : checkPeriods(where, def.periods ?? ['30d'])
+  return Object.freeze({
+    ...base,
+    dateField,
+    groupBy,
+    interval: undefined,
+    periods,
+    compare: false,
+    limit: checkWhole(where, 'limit', def.limit ?? 10, 1, MAX_LIMIT),
+  })
+}
+
+/**
+ * Declare a dashboard. Throws {@link DashboardsDefinitionError} on any mistake, naming it.
+ *
+ * @example
+ * export default defineDashboard({
+ *   name: 'sales', label: 'Sales', permission: 'dashboards.sales',
+ *   widgets: [stat({ name: 'invoices', label: 'Invoices', model: Invoice, aggregate: count() })],
+ * })
+ */
+export function defineDashboard(def: DashboardDefinition): Dashboard {
+  const where = `dashboard "${String(def.name)}"`
+  if (typeof def.name !== 'string' || !DASHBOARD_NAME.test(def.name))
+    fail(where, 'name must be lowercase letters, digits, _ and -, starting with a letter (max 64).')
+  checkText(where, 'label', def.label)
+  if (def.description !== undefined) checkText(where, 'description', def.description, 500)
+  if (typeof def.permission !== 'string' || !PERMISSION.test(def.permission))
+    fail(
+      where,
+      'permission must look like "dashboards.sales" (a permission your PermissionProvider grants).',
+    )
+  if (def.icon !== undefined) checkText(where, 'icon', def.icon, 64)
+  const order = checkWhole(where, 'order', def.order ?? 100, -100_000, 100_000)
+  if (!Array.isArray(def.widgets) || def.widgets.length > MAX_WIDGETS)
+    fail(where, `widgets must be a list of at most ${MAX_WIDGETS} widgets.`)
+  const names = new Set<string>()
+  for (const widget of def.widgets) {
+    if (names.has(widget.name)) fail(where, `two widgets are named "${widget.name}".`)
+    names.add(widget.name)
+  }
+  return Object.freeze({
+    name: def.name,
+    label: def.label,
+    description: def.description ?? null,
+    permission: def.permission,
+    icon: def.icon ?? 'layout-dashboard',
+    order,
+    widgets: Object.freeze([...def.widgets]),
+  })
+}
+
+/**
+ * Check a list of dashboards as one app's set: names must be unique.
+ *
+ * @example
+ * checkDashboards([sales, support])
+ */
+export function checkDashboards(dashboards: readonly Dashboard[]): void {
+  const names = new Set<string>()
+  for (const dashboard of dashboards) {
+    if (names.has(dashboard.name))
+      throw new DashboardsDefinitionError(`Two dashboards are named "${dashboard.name}".`)
+    names.add(dashboard.name)
+  }
+}
+
+/** A widget with its columns checked against the schema. */
+export interface ResolvedWidget {
+  readonly widget: Widget
+  readonly field: WidgetColumn | undefined
+  readonly dateField: WidgetColumn | undefined
+  readonly groupBy: WidgetColumn | undefined
+  /** Every column the widget reads (for the readable-fields check). */
+  readonly columns: readonly string[]
+}
+
+const resolvedWidgets = new WeakMap<Widget, ResolvedWidget>()
+
+function pick(
+  widget: Widget,
+  columns: ReadonlyMap<string, WidgetColumn>,
+  name: string,
+  roles: readonly WidgetColumn['role'][],
+  what: string,
+): WidgetColumn {
+  const found = columns.get(name)
+  if (found !== undefined && roles.includes(found.role)) return found
+  const fitting = [...columns.values()].filter((c) => roles.includes(c.role)).map((c) => c.name)
+  throw new DashboardsDefinitionError(
+    `widget "${widget.name}": "${name}" is not ${what} of ${String(Reflect.get(widget.model, 'table'))}. Usable: ${fitting.length === 0 ? '(none)' : fitting.join(', ')}. Hidden and secret columns are never usable.`,
+  )
+}
+
+/**
+ * Check a widget's columns against the model's schema (memoised). Needs the schema registered,
+ * so the provider calls it at boot and the handler on first use.
+ *
+ * @example
+ * resolveWidget(revenue).field?.kind // 'decimal'
+ */
+export function resolveWidget(widget: Widget): ResolvedWidget {
+  const cached = resolvedWidgets.get(widget)
+  if (cached !== undefined) return cached
+  const columns = widgetColumns(asModel(widget.model))
+  const field =
+    widget.field === undefined
+      ? undefined
+      : pick(widget, columns, widget.field, ['numeric'], 'a numeric column')
+  const dateField =
+    widget.dateField === undefined
+      ? undefined
+      : pick(widget, columns, widget.dateField, ['date'], 'a date or timestamp column')
+  const groupBy =
+    widget.groupBy === undefined
+      ? undefined
+      : pick(
+          widget,
+          columns,
+          widget.groupBy,
+          ['category', 'relation', 'label', 'numeric'],
+          'a column that can be grouped',
+        )
+  const names = new Set<string>()
+  for (const c of [field, dateField, groupBy]) if (c !== undefined) names.add(c.name)
+  const out: ResolvedWidget = Object.freeze({
+    widget,
+    field,
+    dateField,
+    groupBy,
+    columns: Object.freeze([...names]),
+  })
+  resolvedWidgets.set(widget, out)
+  return out
+}
