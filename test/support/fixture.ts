@@ -5,6 +5,7 @@
  * by name; `internal_note`, hidden by the model; `tenant_id`; `id`; `deleted_at`).
  */
 import { PGlite } from '@electric-sql/pglite'
+import type { Policy } from '@strutvane/framework'
 import type {
   Actor,
   Decision,
@@ -25,6 +26,7 @@ import {
   sqliteDriver,
   useConnection,
 } from '@strutvane/framework/database'
+import type { DashboardsPolicies } from '../../src/server/policy.ts'
 import './tables.ts'
 
 export const TENANT_A = '0193a0b2-0000-7000-8000-00000000000a'
@@ -71,11 +73,15 @@ export const snapshot: SchemaSnapshot = {
 
 const invoiceOptions = { hidden: ['internal_note'] } as const
 
-/** Invoices: tenant-scoped, soft-deleting, with a hidden note. */
-export const Invoice: ModelClass<'invoices', typeof invoiceOptions> = Model(
+/**
+ * Invoices: tenant-scoped, soft-deleting, with a hidden note. A named class, as in an app: its
+ * permission name is `invoice` and its policy is looked up by the class name.
+ */
+const InvoiceModel: ModelClass<'invoices', typeof invoiceOptions> = Model(
   'invoices',
   invoiceOptions,
 )
+export class Invoice extends InvoiceModel {}
 
 /** The in-process engines every data test runs on. */
 export const ENGINES = ['sqlite', 'pglite'] as const
@@ -210,7 +216,7 @@ export interface TestPermissions {
  * A deny-by-default PermissionProvider for tests that records its calls.
  *
  * @example
- * const perms = permissions({ granted: ['dashboards.sales', 'invoices.viewAny'] })
+ * const perms = permissions({ granted: ['dashboards.sales', 'invoice.viewAny'] })
  */
 export function permissions(
   options: TestPermissions = {},
@@ -247,3 +253,29 @@ export function permissions(
     },
   }
 }
+
+/**
+ * A policy registry for tests: the given policy per model name; models not listed have none (the
+ * handler then falls back to admins only, like a generated controller).
+ *
+ * @example
+ * const policies = testPolicies({ Invoice: { viewAny: () => true, viewScope: () => true } })
+ */
+export function testPolicies(
+  byName: Readonly<Record<string, Policy<unknown>>>,
+): DashboardsPolicies & { readonly asked: string[] } {
+  const asked: string[] = []
+  return {
+    asked,
+    async discover(model) {
+      asked.push(model.name)
+      return Object.hasOwn(byName, model.name) ? byName[model.name] : undefined
+    },
+  }
+}
+
+/** A policy that lets anyone list every invoice and read every field. */
+export const OPEN_POLICY: Policy<unknown> = Object.freeze({
+  viewAny: () => true,
+  viewScope: () => true,
+})

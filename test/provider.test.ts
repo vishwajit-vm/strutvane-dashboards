@@ -2,7 +2,7 @@
  * The provider through the framework's real core application and hooks: config checks, the
  * deny-all default, the `http.onRequest` answer, the cache store and sidebar entries.
  */
-import { CacheManagerToken } from '@strutvane/framework'
+import { CacheManagerToken, PolicyRegistryToken } from '@strutvane/framework'
 import type { HttpRequestHookPayload, Logger } from '@strutvane/framework/contracts'
 import {
   createApp,
@@ -22,10 +22,12 @@ import { defineDashboard, stat, sum } from '../src/server/define.ts'
 import {
   clearTables,
   Invoice,
+  OPEN_POLICY,
   openEngine,
   permissions,
   seedInvoices,
   TENANT_A,
+  testPolicies,
   USER,
 } from './support/fixture.ts'
 import { sales } from './support/http.ts'
@@ -120,7 +122,10 @@ describe('dashboards provider', () => {
   test('answers widget data with the resolved actor and tenant; other paths pass through', async () => {
     const app = await boot({
       dashboards: [sales],
-      bind: (a) => a.container.value(PermissionProviderToken, permissions()),
+      bind: (a) => {
+        a.container.value(PermissionProviderToken, permissions())
+        a.container.value(PolicyRegistryToken, testPolicies({ Invoice: OPEN_POLICY }) as never)
+      },
     })
     const response = await app.ask('http://app.test/api/_dashboards/sales/widgets/invoices')
     expect(response?.status).toBe(200)
@@ -173,9 +178,10 @@ describe('dashboards provider', () => {
     }
     const app = await boot({
       dashboards: [sales],
-      config: { path: '/api/dash', cacheTtl: 10 },
+      config: { path: '/api/_dash', cacheTtl: 10 },
       bind: (a) => {
         a.container.value(PermissionProviderToken, permissions())
+        a.container.value(PolicyRegistryToken, testPolicies({ Invoice: OPEN_POLICY }) as never)
         a.container.value(CacheManagerToken, {
           defaultStore: 'memory',
           storeNames: ['memory'],
@@ -183,7 +189,7 @@ describe('dashboards provider', () => {
         } as never)
       },
     })
-    expect((await app.ask('http://app.test/api/dash/sales/widgets/invoices'))?.status).toBe(200)
+    expect((await app.ask('http://app.test/api/_dash/sales/widgets/invoices'))?.status).toBe(200)
     expect(stored.size).toBe(1)
   })
 
@@ -235,6 +241,11 @@ describe('readConfig', () => {
     [{ timeoutMs: 10 }, /"timeoutMs"/],
     [{ rateLimit: 0 }, /"rateLimit"/],
     [{ cacheStore: '' }, /"cacheStore" must be a non-empty string/],
+    [{ path: '/api' }, /"path" must be a dedicated path/],
+    [{ path: '/api/v1' }, /"path" must be a dedicated path/],
+    [{ path: '/api/invoices' }, /"path" must be a dedicated path/],
+    [{ path: '/dashboards/_api' }, /"path" must be a path apart from uiPath/],
+    [{ path: '/_dash', uiPath: '/_dash/ui' }, /"path" must be a path apart from uiPath/],
   ])('refuses %j', (value, message) => {
     expect(() => read(value)).toThrow(message)
   })

@@ -8,6 +8,10 @@
  *   instead of passing them to {@link createDashboardsProvider};
  * - **container token `PermissionProviderToken`** (2): every access decision. Without one, every
  *   request is answered 403: dashboards are never open by default, not even locally;
+ * - **container token `PolicyRegistryToken`** (2): the app's class policies, which every widget
+ *   must also pass, as the CRUD API's routes do. Without a registry every widget is hidden;
+ * - the endpoints are answered from the hook, **before route middleware**, so the app's
+ *   `throttle:api` does not apply to them; the handler rate-limits every endpoint itself;
  * - **hook `http.onRequest`** (3, handler `dashboards.serve`, after `auth.identity`): requests under
  *   the base path are answered here with the resolved actor and tenant; others pass untouched;
  * - **HTTP + manifest** (6): the JSON endpoints, and `app.navigation` entries for the sidebar;
@@ -26,7 +30,7 @@
  *
  * @module
  */
-import { CacheManagerToken, denyAllPermissions } from '@strutvane/framework'
+import { CacheManagerToken, denyAllPermissions, PolicyRegistryToken } from '@strutvane/framework'
 import {
   HTTP_HOOKS,
   type HttpRequestHookPayload,
@@ -56,6 +60,7 @@ import {
   DEFAULT_CACHE_TTL,
 } from './server/handler.ts'
 import { DEFAULT_MAX_CONCURRENT, DEFAULT_RATE_LIMIT, DEFAULT_TIMEOUT_MS } from './server/limiter.ts'
+import type { DashboardsPolicies } from './server/policy.ts'
 import { DEFAULT_BASE_PATH } from './shared/contract.ts'
 
 /**
@@ -77,7 +82,10 @@ export const DashboardsToken: Token<readonly Dashboard[]> = token<readonly Dashb
 export interface DashboardsConfig {
   /** Serve the endpoints at all. Default `true`. */
   readonly enabled?: boolean
-  /** URL prefix of the JSON endpoints. Default `/api/_dashboards`. */
+  /**
+   * URL prefix of the JSON endpoints. Default `/api/_dashboards`. Its last segment must start with
+   * `_` and it must not be (or contain) a reserved prefix such as `/api` or `/auth`.
+   */
   readonly path?: string
   /** Where the UI shows a dashboard; the sidebar links to `<uiPath>/<name>`. Default `/dashboards`. */
   readonly uiPath?: string
@@ -152,6 +160,7 @@ export function createDashboardsProvider(options: DashboardsProviderOptions = {}
       const handler = createDashboardsHandler({
         dashboards,
         permissions: permissionsFor(app, logger),
+        ...policiesFor(app, logger),
         basePath: cfg.path ?? DEFAULT_BASE_PATH,
         ...(logger === undefined ? {} : { logger }),
         ...cacheFor(app, cfg),
@@ -213,6 +222,19 @@ function permissionsFor(
       'No PermissionProvider is bound, so every dashboard answers 403. Install @strutvane/auth or bind one.',
   })
   return denyAllPermissions()
+}
+
+/** The app's class policies, or none with a warning (every widget is then hidden: fail closed). */
+function policiesFor(
+  app: Pick<Application, 'container' | 'make'>,
+  logger: Logger | undefined,
+): { readonly policies?: DashboardsPolicies } {
+  if (app.container.has(PolicyRegistryToken)) return { policies: app.make(PolicyRegistryToken) }
+  logger?.warn('dashboards.no_policy_registry', {
+    detail:
+      'No policy registry is bound, so every widget is hidden. Boot the app with the framework Application.',
+  })
+  return {}
 }
 
 /** The framework cache store, when caching is on and the app has a cache. */
@@ -309,6 +331,7 @@ export function readConfig(app: Pick<Application, 'settings'>): DashboardsConfig
   bool('navigation')
   path('path')
   path('uiPath')
+  checkDedicatedPath(out.path ?? DEFAULT_BASE_PATH, out.uiPath ?? '/dashboards')
   whole('cacheTtl', 0, 86_400)
   whole('maxRows', 1, 5_000_000)
   whole('maxConcurrent', 1, 1000)
@@ -327,6 +350,50 @@ export function readConfig(app: Pick<Application, 'settings'>): DashboardsConfig
     out.rateLimit = rate
   }
   return out
+}
+
+/**
+ * Paths the endpoints must never take: they belong to the app or the framework, and the hook runs
+ * before routing, so a prefix here would answer (and shadow) every route under it.
+ */
+const RESERVED_PATHS: readonly string[] = [
+  '/api',
+  '/api/v1',
+  '/api/auth',
+  '/auth',
+  '/admin',
+  '/assets',
+  '/storage',
+  '/.well-known',
+  '/up',
+  '/health',
+  '/login',
+  '/logout',
+]
+
+/**
+ * The endpoints need a path of their own: its last segment starts with `_` (`/api/_dashboards`,
+ * `/_dashboards`), which no generated resource route uses, so it can't shadow `/api/<resource>`;
+ * it is not a reserved prefix (or a parent of one); and it is neither inside nor around the UI
+ * path (the sidebar links there).
+ *
+ * @example
+ * checkDedicatedPath('/api/_dashboards', '/dashboards') // fine
+ */
+function checkDedicatedPath(path: string, uiPath: string): void {
+  const lower = path.toLowerCase()
+  const within = (a: string, b: string): boolean => a === b || b.startsWith(`${a}/`)
+  const last = lower.slice(lower.lastIndexOf('/') + 1)
+  if (
+    !/^_[a-z0-9][a-z0-9_-]*$/.test(last) ||
+    RESERVED_PATHS.some((reserved) => within(lower, reserved))
+  )
+    throw setting(
+      'path',
+      `a dedicated path such as ${DEFAULT_BASE_PATH}, not "${path}" (it would shadow other routes)`,
+    )
+  if (within(lower, uiPath.toLowerCase()) || within(uiPath.toLowerCase(), lower))
+    throw setting('path', `a path apart from uiPath "${uiPath}"`)
 }
 
 function isWhole(value: unknown, low: number, high: number): value is number {

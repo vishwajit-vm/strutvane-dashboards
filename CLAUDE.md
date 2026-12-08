@@ -8,7 +8,7 @@ Project memory for Claude Code in this repository. Keep it short, accurate and c
 
 ## What this repo is
 
-Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboards declared in code (`defineDashboard` + `stat` / `trend` / `table` widgets), computed on the server through the framework's query builder (tenant scope, soft deletes, `viewAny` row filter), served as JSON under `/api/_dashboards` with a sidebar entry each. An **add-on**: depends only on the published `@strutvane/framework` (peer + dev) through its subpaths (`/`, `/core`, `/contracts`, `/database`, `/devkit`, `/console`), never on another add-on (not even `@strutvane/charts`, whose column rule and installer patches are copied on purpose).
+Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboards declared in code (`defineDashboard` + `stat` / `trend` / `table` widgets), computed on the server through the framework's query builder (tenant scope, soft deletes, the model's class policy and the `viewAny` row filter), served as JSON under `/api/_dashboards` with a sidebar entry each. An **add-on**: depends only on the published `@strutvane/framework` (peer + dev) through its subpaths (`/`, `/core`, `/contracts`, `/database`, `/devkit`, `/console`), never on another add-on (not even `@strutvane/charts`, whose column rule and installer patches are copied on purpose).
 
 ## Status
 
@@ -26,8 +26,9 @@ Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboard
 | `src/server/columns.ts` | Which columns a widget may use (never ids, tenant, hidden, secret) |
 | `src/server/engine.ts` | The aggregate engine (builder only; COUNT push-down, bounded rows otherwise) |
 | `src/server/numbers.ts` | Exact accumulation (scaled bigints for decimals) |
-| `src/server/handler.ts` | Endpoints, access checks, cache keys, error mapping |
-| `src/server/limiter.ts` | Per-actor rate limit, concurrency and time limits |
+| `src/server/handler.ts` | Endpoints, access checks (class policy AND PermissionProvider), per-request memo, cache keys, error mapping |
+| `src/server/policy.ts` | Class-policy access as the CRUD API applies it (viewAny, list scope, readable fields, per-row view) |
+| `src/server/limiter.ts` | Per-actor rate limit (every endpoint), per-request time budget, concurrency, per-actor in-flight cap, coalescing |
 | `src/server/problems.ts` | RFC 9457 problems |
 | `src/provider.ts` | Provider: config, `http.onRequest` (`dashboards.serve`), navigation, `DashboardsToken` |
 | `src/installer.ts`, `src/install/patch.ts` | `node strut install:dashboards` |

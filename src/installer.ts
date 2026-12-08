@@ -84,8 +84,9 @@ export default defineConfig((env) => ({
 
 /** `app/dashboards/index.ts` when the app has the skeleton's `User` model. */
 export const DASHBOARDS_TEMPLATE = `// Your dashboards. Add one with: node strut make:dashboard <name>
-// A dashboard needs its permission (e.g. dashboards.overview); each widget also needs
-// <table>.viewAny, and that permission's row filter applies, so numbers match the list screens.
+// A dashboard needs its permission (e.g. dashboards.overview); each widget also needs what the
+// model's own API needs: its policy's viewAny (whose list scope applies) and <model>.viewAny
+// (e.g. user.viewAny), so the numbers match the list screens.
 import { count, type Dashboard, defineDashboard, stat, trend } from '@strutvane/dashboards/server'
 import { User } from '../models/user.ts'
 

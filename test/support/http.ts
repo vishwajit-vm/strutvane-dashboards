@@ -14,7 +14,16 @@ import {
   type DashboardsHandler,
   type DashboardsHandlerOptions,
 } from '../../src/server/handler.ts'
-import { Invoice, NOW, permissions, TENANT_A, type TestPermissions, USER } from './fixture.ts'
+import {
+  Invoice,
+  NOW,
+  OPEN_POLICY,
+  permissions,
+  TENANT_A,
+  type TestPermissions,
+  testPolicies,
+  USER,
+} from './fixture.ts'
 
 /** What a call returned: the status, the parsed body and the headers. */
 export interface Answer {
@@ -73,7 +82,7 @@ export const ops: Dashboard = defineDashboard({
  * A handler over {@link sales} and {@link ops} with test permissions and a fixed clock.
  *
  * @example
- * const handler = makeHandler({ granted: ['dashboards.sales', 'invoices.viewAny'] })
+ * const handler = makeHandler({ granted: ['dashboards.sales', 'invoice.viewAny'] })
  */
 export function makeHandler(
   perms: TestPermissions = {},
@@ -82,6 +91,7 @@ export function makeHandler(
   return createDashboardsHandler({
     dashboards: [sales, ops],
     permissions: permissions(perms),
+    policies: testPolicies({ Invoice: OPEN_POLICY }),
     now: () => NOW,
     ...options,
   })

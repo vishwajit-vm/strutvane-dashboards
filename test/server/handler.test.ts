@@ -12,11 +12,13 @@ import {
   clearTables,
   Invoice,
   NOW,
+  OPEN_POLICY,
   OTHER,
   openEngine,
   permissions,
   seedInvoices,
   TENANT_A,
+  testPolicies,
 } from '../support/fixture.ts'
 import { call, issueCodes, makeHandler, sales } from '../support/http.ts'
 
@@ -240,7 +242,11 @@ describe('failures', () => {
   })
 
   test('the clock defaults to now', async () => {
-    const handler = createDashboardsHandler({ dashboards: [sales], permissions: permissions() })
+    const handler = createDashboardsHandler({
+      dashboards: [sales],
+      permissions: permissions(),
+      policies: testPolicies({ Invoice: OPEN_POLICY }),
+    })
     const answer = await call(handler, '/sales/widgets/invoices')
     expect(Date.parse(String(answer.body['computedAt']))).toBeGreaterThan(NOW.getTime())
   })

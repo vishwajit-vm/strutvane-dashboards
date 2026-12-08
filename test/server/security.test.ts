@@ -3,9 +3,18 @@
  * through aggregates, injection through parameters and paths, and expensive-query DoS. Tenant
  * isolation runs on both engines (PostgreSQL via PGlite, and SQLite).
  */
-import type { Connection } from '@strutvane/framework/database'
+import { type Connection, currentTenant } from '@strutvane/framework/database'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
-import { count, defineDashboard, stat, sum, table } from '../../src/server/define.ts'
+import {
+  count,
+  defineDashboard,
+  resolveWidget,
+  stat,
+  sum,
+  table,
+  type Widget,
+} from '../../src/server/define.ts'
+import { computeWidget } from '../../src/server/engine.ts'
 import { createDashboardsHandler } from '../../src/server/handler.ts'
 import { createLimiter } from '../../src/server/limiter.ts'
 import { DashboardsProblem } from '../../src/server/problems.ts'
@@ -14,15 +23,23 @@ import {
   ENGINES,
   Invoice,
   NOW,
+  OPEN_POLICY,
   OTHER,
   openEngine,
   permissions,
   seedInvoices,
   TENANT_A,
   TENANT_B,
+  testPolicies,
   USER,
 } from '../support/fixture.ts'
-import { call, issueCodes, makeHandler } from '../support/http.ts'
+import { call, issueCodes, makeHandler, sales } from '../support/http.ts'
+
+function salesWidget(name: string): Widget {
+  const widget = sales.widgets.find((w) => w.name === name)
+  if (widget === undefined) throw new Error(`no widget ${name}`)
+  return widget
+}
 
 describe.each(ENGINES)('tenant isolation on %s', (engine) => {
   let connection: Connection
@@ -71,6 +88,37 @@ describe.each(ENGINES)('tenant isolation on %s', (engine) => {
     expect(store.size).toBe(2)
   })
 
+  test('the cache key binds the actor attributes a filter refers to; the cache runs in the tenant scope', async () => {
+    const store = new Map<string, unknown>()
+    const tenants: (string | undefined)[] = []
+    const cache = {
+      get: async (key: string) => {
+        tenants.push(currentTenant())
+        return store.get(key)
+      },
+      put: async (key: string, value: unknown) => {
+        tenants.push(currentTenant())
+        store.set(key, value)
+      },
+    }
+    const byRegion = { op: 'eq', field: 'status', value: { $actor: 'attrs.region' } } as const
+    const handler = makeHandler({ filters: { invoice: byRegion } }, { cache })
+    const paidDesk = { ...USER, attrs: { region: 'paid' } }
+    const voidDesk = { ...USER, attrs: { region: 'void' } }
+    const first = await call(handler, '/sales/widgets/invoices', {
+      actor: paidDesk,
+      tenantId: TENANT_A,
+    })
+    const second = await call(handler, '/sales/widgets/invoices', {
+      actor: voidDesk,
+      tenantId: TENANT_A,
+    })
+    expect(first.body['value']).toBe(1)
+    expect(second.body['value']).toBe(0)
+    expect(store.size).toBe(2)
+    expect(new Set(tenants)).toEqual(new Set([TENANT_A]))
+  })
+
   test('no tenant on a tenant-scoped model fails closed (403), never all tenants', async () => {
     const answer = await call(makeHandler(), '/sales/widgets/revenue', { tenantId: undefined })
     expect(answer.status).toBe(403)
@@ -112,7 +160,7 @@ describe('authorization', () => {
   })
 
   test('without the dashboard permission it does not exist: absent, 404, no enumeration', async () => {
-    const handler = makeHandler({ granted: ['invoices.viewAny'] })
+    const handler = makeHandler({ granted: ['invoice.viewAny'] })
     expect((await call(handler, '')).body['dashboards']).toEqual([])
     const known = await call(handler, '/sales')
     const unknown = await call(handler, '/does-not-exist')
@@ -122,21 +170,26 @@ describe('authorization', () => {
     expect((await call(handler, '/sales/widgets/revenue')).status).toBe(404)
   })
 
-  test('without viewAny on the model the widget is hidden from the layout and 403 for data', async () => {
+  test('without viewAny on the model the widget is hidden from the layout and 404 for data', async () => {
     const handler = makeHandler({ granted: ['dashboards.sales'] })
     const layout = await call(handler, '/sales')
     expect(layout.status).toBe(200)
     expect(layout.body['widgets']).toEqual([])
     const data = await call(handler, '/sales/widgets/revenue')
-    expect(data.status).toBe(403)
-    expect(data.body['code']).toBe('forbidden')
+    const missing = await call(handler, '/sales/widgets/nope')
+    expect(data.status).toBe(404)
+    expect(data.body).toEqual(missing.body)
+    // The period is not even read: a hidden widget answers the same whatever the query says.
+    expect((await call(handler, '/sales/widgets/revenue?period=bogus&x=1')).body).toEqual(
+      missing.body,
+    )
   })
 
   test('the viewAny row filter applies to aggregates (own invoices only)', async () => {
     const own = { field: 'owner_id', op: 'eq', value: { $actor: 'id' } } as const
     const handler = makeHandler({
       granted: ['dashboards.sales'],
-      filters: { invoices: own },
+      filters: { invoice: own },
     })
     const mine = await call(handler, '/sales/widgets/revenue', { actor: USER })
     const theirs = await call(handler, '/sales/widgets/revenue', { actor: OTHER })
@@ -155,7 +208,7 @@ describe('authorization', () => {
     const shared = { id: 'svc', type: 'service', roles: [], attrs: {} } as const
     const own = { field: 'owner_id', op: 'eq', value: 7 } as const
     const narrow = makeHandler(
-      { granted: ['dashboards.sales'], filters: { invoices: own } },
+      { granted: ['dashboards.sales'], filters: { invoice: own } },
       { cache },
     )
     const wide = makeHandler({}, { cache })
@@ -165,7 +218,7 @@ describe('authorization', () => {
 
   test('a widget over a column the actor may not read is forbidden (no inference through sums)', async () => {
     const handler = makeHandler({ readable: ['status', 'issued_on'] })
-    expect((await call(handler, '/sales/widgets/revenue')).status).toBe(403)
+    expect((await call(handler, '/sales/widgets/revenue')).status).toBe(404)
     expect((await call(handler, '/sales/widgets/by_status')).status).toBe(200)
     const layout = await call(handler, '/sales')
     expect((layout.body['widgets'] as { name: string }[]).map((w) => w.name)).toEqual([
@@ -342,13 +395,108 @@ describe('expensive queries (DoS)', () => {
     expect((await call(handler, '/sales/widgets/invoices', { actor: OTHER })).status).toBe(200)
   })
 
-  test('a slow computation answers 503 after the timeout', async () => {
-    const slow = createLimiter({ rateLimit: false, maxConcurrent: 1, timeoutMs: 20 })
-    const error = await slow
-      .run(() => new Promise((resolve) => setTimeout(resolve, 200)))
+  test('a slow request answers 503 at the time limit and its signal aborts', async () => {
+    const limiter = createLimiter({ rateLimit: false, maxConcurrent: 1, timeoutMs: 20 })
+    let seen: AbortSignal | undefined
+    const error = await limiter
+      .within(undefined, (signal) => {
+        seen = signal
+        return new Promise((resolve) => setTimeout(resolve, 200))
+      })
       .catch((e: unknown) => e)
-    expect(error).toBeInstanceOf(DashboardsProblem)
     expect((error as DashboardsProblem).code).toBe('service_unavailable')
+    expect(seen?.aborted).toBe(true)
+  })
+
+  test('a client that goes away aborts its request (503), queued or running', async () => {
+    const limiter = createLimiter({ rateLimit: false, maxConcurrent: 1, timeoutMs: 5000 })
+    const client = new AbortController()
+    const pending = limiter.within(client.signal, () => new Promise(() => undefined))
+    client.abort()
+    expect(((await pending.catch((e: unknown) => e)) as DashboardsProblem).code).toBe(
+      'service_unavailable',
+    )
+    const gone = new AbortController()
+    gone.abort()
+    const refused = await limiter.within(gone.signal, async () => 'never').catch((e: unknown) => e)
+    expect((refused as DashboardsProblem).code).toBe('service_unavailable')
+  })
+
+  test('a computation past its time frees its slot at once; the next one runs', async () => {
+    const limiter = createLimiter({ rateLimit: false, maxConcurrent: 1, timeoutMs: 30 })
+    let abandoned: AbortSignal | undefined
+    const stuck = limiter.compute({
+      actorKey: 'a',
+      work: (signal) => {
+        abandoned = signal
+        return new Promise(() => undefined)
+      },
+    })
+    expect(((await stuck.catch((e: unknown) => e)) as DashboardsProblem).code).toBe(
+      'service_unavailable',
+    )
+    expect(abandoned?.aborted).toBe(true)
+    const started = Date.now()
+    expect(await limiter.compute({ actorKey: 'b', work: async () => 'next' })).toBe('next')
+    expect(Date.now() - started).toBeLessThan(25)
+  })
+
+  test('a queued computation gives up when its request aborts, and leaves the queue', async () => {
+    const limiter = createLimiter({ rateLimit: false, maxConcurrent: 1, timeoutMs: 60 })
+    let finish: (() => void) | undefined
+    const first = limiter.compute({
+      actorKey: 'a',
+      work: () =>
+        new Promise<string>((resolve) => {
+          finish = () => resolve('first')
+        }),
+    })
+    const client = new AbortController()
+    const queued = limiter.compute({ actorKey: 'b', signal: client.signal, work: async () => 'b' })
+    client.abort()
+    expect(((await queued.catch((e: unknown) => e)) as DashboardsProblem).code).toBe(
+      'service_unavailable',
+    )
+    finish?.()
+    await first.catch(() => undefined)
+    // Nobody abandoned is still holding or waiting for the slot.
+    expect(await limiter.compute({ actorKey: 'd', work: async () => 'd' })).toBe('d')
+  })
+
+  test('one actor may run at most two computations at once (429); others are unaffected', async () => {
+    const limiter = createLimiter({ rateLimit: false, maxConcurrent: 4, timeoutMs: 2000 })
+    const release: (() => void)[] = []
+    const hold = (actorKey: string) =>
+      limiter.compute({
+        actorKey,
+        work: () => new Promise<void>((resolve) => release.push(resolve)),
+      })
+    const running = [hold('a'), hold('a')]
+    const third = await hold('a').catch((e: unknown) => e)
+    expect((third as DashboardsProblem).code).toBe('rate_limited')
+    const other = hold('b')
+    while (release.length < 3) await new Promise((resolve) => setTimeout(resolve, 1))
+    for (const done of release.splice(0)) done()
+    await Promise.all([...running, other])
+  })
+
+  test('identical requests share one computation', async () => {
+    const limiter = createLimiter({ rateLimit: false, maxConcurrent: 1, timeoutMs: 5000 })
+    let runs = 0
+    const work = async (): Promise<number> => {
+      runs += 1
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      return 42
+    }
+    const results = await Promise.all([
+      limiter.compute({ actorKey: 'a', key: 'k', work }),
+      limiter.compute({ actorKey: 'a', key: 'k', work }),
+      limiter.compute({ actorKey: 'a', key: 'k', work }),
+    ])
+    expect(results).toEqual([42, 42, 42])
+    expect(runs).toBe(1)
+    expect(await limiter.compute({ actorKey: 'a', key: 'k', work })).toBe(42)
+    expect(runs).toBe(2)
   })
 
   test('concurrency is bounded: excess work queues, and beyond the queue it is refused', async () => {
@@ -356,16 +504,19 @@ describe('expensive queries (DoS)', () => {
     let running = 0
     let peak = 0
     const release: (() => void)[] = []
-    const job = () =>
-      limiter.run(async () => {
-        running += 1
-        peak = Math.max(peak, running)
-        await new Promise<void>((resolve) => release.push(resolve))
-        running -= 1
-        return 'done'
+    const job = (i: number) =>
+      limiter.compute({
+        actorKey: `actor-${i}`,
+        work: async () => {
+          running += 1
+          peak = Math.max(peak, running)
+          await new Promise<void>((resolve) => release.push(resolve))
+          running -= 1
+          return 'done'
+        },
       })
-    const jobs = Array.from({ length: 9 }, job)
-    const refused = await job().catch((e: unknown) => e)
+    const jobs = Array.from({ length: 9 }, (_, i) => job(i))
+    const refused = await job(99).catch((e: unknown) => e)
     expect((refused as DashboardsProblem).code).toBe('service_unavailable')
     while (release.length > 0 || running > 0) {
       release.shift()?.()
@@ -373,6 +524,42 @@ describe('expensive queries (DoS)', () => {
     }
     expect(await Promise.all(jobs)).toHaveLength(9)
     expect(peak).toBe(1)
+  })
+
+  test('access checks count against the time budget: a hanging permission store answers 503', async () => {
+    const hanging = {
+      can: () => new Promise<never>(() => undefined),
+      filterFor: () => new Promise<never>(() => undefined),
+    }
+    const handler = createDashboardsHandler({
+      dashboards: [sales],
+      permissions: hanging,
+      policies: testPolicies({ Invoice: OPEN_POLICY }),
+      timeoutMs: 20,
+    })
+    for (const path of ['', '/sales', '/sales/widgets/invoices'])
+      expect((await call(handler, path)).status, path).toBe(503)
+  })
+
+  test('the engine starts no query once its signal has aborted', async () => {
+    const stopped = new AbortController()
+    stopped.abort(new DashboardsProblem('service_unavailable'))
+    const error = await computeWidget('sales', resolveWidget(salesWidget('invoices')), undefined, {
+      actor: USER,
+      filter: { op: 'true' },
+      maxRows: 10,
+      now: NOW,
+      signal: stopped.signal,
+    }).catch((e: unknown) => e)
+    expect((error as DashboardsProblem).code).toBe('service_unavailable')
+  })
+
+  test('the list and layout endpoints are rate-limited too (route middleware never runs)', async () => {
+    const handler = makeHandler({}, { rateLimit: 2 })
+    expect((await call(handler, '')).status).toBe(200)
+    expect((await call(handler, '/sales')).status).toBe(200)
+    expect((await call(handler, '')).status).toBe(429)
+    expect((await call(handler, '/nope')).status).toBe(429)
   })
 
   test('the rate limiter forgets old windows and caps the actors it tracks', () => {

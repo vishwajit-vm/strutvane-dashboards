@@ -44,7 +44,7 @@ describe('widgets', () => {
       span: 3,
       format: 'number',
       periods: [],
-      resource: 'invoices',
+      resource: 'invoice',
     })
     expect(stat({ ...base, dateField: 'issued_on' }).periods).toEqual(['30d'])
     expect(table({ ...base, groupBy: 'status' })).toMatchObject({ span: 6, limit: 10, periods: [] })

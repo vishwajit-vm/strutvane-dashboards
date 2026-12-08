@@ -16,7 +16,7 @@
  * @module
  */
 import type { Permission } from '@strutvane/framework/contracts'
-import type { ColumnOf, TableName } from '@strutvane/framework/database'
+import { type ColumnOf, ModelBase, type TableName } from '@strutvane/framework/database'
 import type {
   AggregateFn,
   BucketInterval,
@@ -122,7 +122,9 @@ interface WidgetBase<TModel extends DashboardModel> {
   readonly aggregate: Aggregate<ColumnsOf<TModel>>
   /**
    * The permission resource: the actor needs `<resource>.viewAny` (or a non-empty row filter for
-   * it), and that row filter is applied. Default: the model's table, as the CRUD API uses.
+   * it), and that row filter is applied. Default: the model's permission name, as the framework
+   * names it (the class name in lowerCamel: `Invoice` → `invoice`, `ApiToken` → `apiToken`), so
+   * the grants and exclusions written for the CRUD API apply to dashboards unchanged.
    */
   readonly resource?: string
   /** Grid columns to span, 1–12. Default 3 for stats, 6 for trends and tables. */
@@ -217,6 +219,30 @@ const DASHBOARD_NAME = /^[a-z][a-z0-9_-]{0,63}$/
 const WIDGET_NAME = /^[a-z][a-z0-9_]{0,63}$/
 const PERMISSION = /^(\*|[A-Za-z0-9_-]+(\.[A-Za-z0-9_*-]+)+)$/
 const RESOURCE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
+const CLASS_NAME = /^[A-Z][A-Za-z0-9]{0,63}$/
+
+/**
+ * The framework's permission name for a model: its class name in lowerCamel (`Invoice` →
+ * `invoice`). The model must be a **named class** (`class Invoice extends Model('invoices') {}`):
+ * the framework keys policies and permissions by the class name, and a bare `Model('invoices')`
+ * would share one name with every other bare model, so it is refused.
+ *
+ * @example
+ * permissionNameOf(Invoice) // 'invoice'
+ */
+export function permissionNameOf(model: DashboardModel): string {
+  const runtime = asModel(model)
+  const name = runtime.name
+  if (
+    Object.getPrototypeOf(runtime) === ModelBase ||
+    runtime === ModelBase ||
+    !CLASS_NAME.test(name)
+  )
+    throw new DashboardsDefinitionError(
+      `model "${name}" must be a named class so its policy and permissions can be found: export class Invoice extends Model('invoices') {}.`,
+    )
+  return name.charAt(0).toLowerCase() + name.slice(1)
+}
 const AGGREGATES: readonly string[] = ['count', 'sum', 'avg', 'min', 'max']
 const INTERVALS: readonly string[] = ['hour', 'day', 'week', 'month']
 const FORMATS: readonly string[] = ['number', 'currency', 'percent']
@@ -274,8 +300,7 @@ function baseOf<TModel extends DashboardModel>(
     fail(where, 'name must be lowercase letters, digits and _, starting with a letter (max 64).')
   checkText(where, 'label', def.label)
   if (def.description !== undefined) checkText(where, 'description', def.description, 500)
-  asModel(def.model)
-  const resource = def.resource ?? String(Reflect.get(def.model, 'table'))
+  const resource = def.resource ?? permissionNameOf(def.model)
   if (!RESOURCE.test(resource))
     fail(where, `resource "${resource}" must be letters, digits, _ and - (max 64).`)
   const aggregate: Aggregate = def.aggregate

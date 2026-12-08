@@ -6,12 +6,16 @@
  * guarantees apply unchanged, with no SQL written here:
  * - the tenant scope (ADR-0007: `tenant_id = <active tenant>` checked by the ORM before it renders,
  *   PostgreSQL RLS as the second layer), soft deletes and the model's global scopes;
- * - the row filter of the actor's `viewAny` permission, bound with `wherePolicy` (ADR-0008:
- *   two-valued, NULL-safe), so a widget never counts a row the list screen would not show;
+ * - the row filter (the class policy's list scope AND the PermissionProvider's `viewAny` filter),
+ *   bound with `wherePolicy` (ADR-0008: two-valued, NULL-safe), so a widget never counts a row
+ *   the list endpoint would not show;
+ * - when the policy's `view` reads the record, that per-row check too, on every row read (as the
+ *   CRUD API's `index` does). A count can't ask it in SQL, so such a model's counts read rows as
+ *   well (bounded by `maxRows`): correctness over reach;
  * - the period bounds, bound as values through `filter()` (checked against the schema).
  *
  * Strategy, because the 0.4 builder has `count()` but no `SUM`/`GROUP BY`:
- * - a **count** with no grouping is one `COUNT(*)` per window (scales to any table);
+ * - a **count** with no grouping (and no per-row `view`) is one `COUNT(*)` per window;
  * - a **count trend** of at most {@link PER_BUCKET_COUNT_LIMIT} buckets is one `COUNT(*)` per
  *   bucket (each bounded by the date index, still any table size);
  * - everything else reads the matching rows, bounded by `maxRows` (a larger result is refused with
@@ -62,10 +66,14 @@ export const PER_BUCKET_COUNT_LIMIT = 62
  */
 export interface EngineScope {
   readonly actor: Actor | null
-  /** The `viewAny` row filter from the PermissionProvider. */
+  /** The row filter: the class policy's list scope AND the PermissionProvider's `viewAny` filter. */
   readonly filter: QueryFilter
+  /** The policy's per-row `view`, when it reads the record. */
+  readonly view?: ((row: object) => Promise<boolean>) | undefined
   readonly maxRows: number
   readonly now: Date
+  /** Aborts when the request's time runs out: no further query is started. */
+  readonly signal?: AbortSignal
 }
 
 type Query = ReturnType<typeof ModelBase.query>
@@ -150,7 +158,11 @@ async function computeTrend(
   const starts = bucketStarts(window.from, window.to, interval)
   const keys = starts.map((start) => start.toISOString())
   const values = new Map<string, number | null>()
-  if (widget.fn === 'count' && starts.length <= PER_BUCKET_COUNT_LIMIT) {
+  if (
+    widget.fn === 'count' &&
+    scope.view === undefined &&
+    starts.length <= PER_BUCKET_COUNT_LIMIT
+  ) {
     for (let i = 0; i < starts.length; i += 1) {
       const from = starts[i] as Date
       const to = starts[i + 1] ?? window.to
@@ -233,7 +245,8 @@ async function aggregateOver(
   window: TimeWindow | undefined,
   scope: EngineScope,
 ): Promise<number | null> {
-  if (resolved.widget.fn === 'count') return scopedQuery(resolved, window, scope).count()
+  if (resolved.widget.fn === 'count' && scope.view === undefined)
+    return scopedQuery(resolved, window, scope).count()
   const acc = newAccumulator(resolved.field)
   const field = resolved.field
   for (const row of await boundedRows(resolved, window, scope))
@@ -241,7 +254,10 @@ async function aggregateOver(
   return resultOf(resolved.widget.fn, acc)
 }
 
-/** The matching rows, refused (never truncated) above `maxRows`. */
+/**
+ * The matching rows, refused (never truncated) above `maxRows`, and, when the policy's `view`
+ * reads the record, only the rows it allows.
+ */
 async function boundedRows(
   resolved: ResolvedWidget,
   window: TimeWindow | undefined,
@@ -251,7 +267,14 @@ async function boundedRows(
     .limit(scope.maxRows + 1)
     .get()
   if (rows.length > scope.maxRows) throw new DashboardsProblem('payload_too_large')
-  return rows
+  const view = scope.view
+  if (view === undefined) return rows
+  const visible: object[] = []
+  for (const row of rows) {
+    scope.signal?.throwIfAborted()
+    if (await view(row)) visible.push(row)
+  }
+  return visible
 }
 
 /** The builder query with every scope applied: tenant (by the ORM), policy, window. */
@@ -260,6 +283,8 @@ function scopedQuery(
   window: TimeWindow | undefined,
   scope: EngineScope,
 ): Query {
+  // A request whose time ran out starts no further query (the limiter already answered 503).
+  scope.signal?.throwIfAborted()
   const query = asModel(resolved.widget.model).query()
   query.wherePolicy(scope.filter, { actor: scope.actor })
   const dateField = resolved.dateField
