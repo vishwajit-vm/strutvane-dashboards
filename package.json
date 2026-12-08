@@ -1,6 +1,6 @@
 {
   "name": "@strutvane/dashboards",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Admin dashboards for Strutvane apps: declared widgets (stat cards with period comparison, trends over time buckets, top-N tables) computed on the server from your models, tenant- and policy-scoped, served as JSON for @strutvane/ui.",
   "keywords": [
     "strutvane",
