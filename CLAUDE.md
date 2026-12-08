@@ -1,0 +1,46 @@
+# CLAUDE.md: Strutvane Dashboards (`@strutvane/dashboards`)
+
+Project memory for Claude Code in this repository. Keep it short, accurate and current.
+
+## Ecosystem memory (shared by every Strutvane repo)
+
+@.claude/ECOSYSTEM.md
+
+## What this repo is
+
+Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboards declared in code (`defineDashboard` + `stat` / `trend` / `table` widgets), computed on the server through the framework's query builder (tenant scope, soft deletes, `viewAny` row filter), served as JSON under `/api/_dashboards` with a sidebar entry each. An **add-on**: depends only on the published `@strutvane/framework` (peer + dev) through its subpaths (`/`, `/core`, `/contracts`, `/database`, `/devkit`, `/console`), never on another add-on (not even `@strutvane/charts`, whose column rule and installer patches are copied on purpose).
+
+## Status
+
+- Version `0.0.0` with a `minor` changeset → `0.1.0` (plain 0.x, decision #137). Not on npm. Branch `feat/dashboards-0.1`. See `NEXT.md`, `RFC.md` and `RELEASE-READINESS.md`.
+- Built against `@strutvane/framework` 0.4.1; peer and `strutvane.compat` are `^0.4.0`.
+
+## Code map
+
+| Path | What |
+|---|---|
+| `src/shared/contract.ts` | The wire format (`version: 1`), browser-safe |
+| `src/shared/period.ts` | UTC periods, windows and buckets |
+| `src/shared/messages.ts` | The message catalog (RFC-0003) |
+| `src/server/define.ts` | `defineDashboard`, widget builders, aggregate helpers, definition and schema checks |
+| `src/server/columns.ts` | Which columns a widget may use (never ids, tenant, hidden, secret) |
+| `src/server/engine.ts` | The aggregate engine (builder only; COUNT push-down, bounded rows otherwise) |
+| `src/server/numbers.ts` | Exact accumulation (scaled bigints for decimals) |
+| `src/server/handler.ts` | Endpoints, access checks, cache keys, error mapping |
+| `src/server/limiter.ts` | Per-actor rate limit, concurrency and time limits |
+| `src/server/problems.ts` | RFC 9457 problems |
+| `src/provider.ts` | Provider: config, `http.onRequest` (`dashboards.serve`), navigation, `DashboardsToken` |
+| `src/installer.ts`, `src/install/patch.ts` | `node strut install:dashboards` |
+| `src/commands.ts` | `node strut make:dashboard` |
+| `test/` | Real engines (node:sqlite, PGlite), attack-style tests, type-level tests (`*.test-d.ts`) |
+
+## Commands
+
+- `npm run ci`: Biome → tsc → Vitest with coverage (90/90/85/90) → tsdown. No Docker needed.
+
+## Gotchas
+
+- The 0.4 builder has `count()` but no `SUM`/`GROUP BY`: only `server/engine.ts` should change when push-down lands (RFC "Framework gaps" 1).
+- Test files run one at a time (`fileParallelism: false`): the ORM's connection and schema registry are process-wide.
+- `@ts-expect-error` in `test/types.test-d.ts` must sit on the line that errors (Biome may reflow objects).
+- Synced files (see ECOSYSTEM §5) come from strutvane-tooling; this repo is not yet a target in `tooling/manifest.json` (see NEXT.md).

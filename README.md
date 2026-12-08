@@ -1,15 +1,103 @@
 # strutvane-dashboards
 
-> **Status: planned, not built yet.** This repository reserves the name and will hold the package when it is built. Nothing here is usable today.
-
-**Dashboards**: Home and role dashboards with weekly digests.
+**Admin dashboards for Strutvane apps**: declare stat cards (with a comparison to the previous period), trends over time buckets and top-N tables in code; the server computes them from your models, inside the tenant and the user's permissions, and serves them as JSON for `@strutvane/ui` (think Filament widgets or Nova metrics).
 
 | | |
 |---|---|
-| Package | `@strutvane/dashboards` (not published yet) |
+| Package | `@strutvane/dashboards` (0.1, not published yet) |
+| Needs | `@strutvane/framework` ^0.4.0 (peer) |
 | Part of | [Strutvane](https://github.com/vishwajit-vm/strutvane), a TypeScript framework and package ecosystem for B2B apps, in the spirit of Laravel |
-| Roadmap | phase 3, planned for the 1.0 line ([delivery plan](https://github.com/vishwajit-vm/strutvane/blob/main/docs/21-delivery-plan.md)) |
+| Design | [`RFC.md`](RFC.md) (scope, threat model, framework gaps) |
 | Docs | https://strutvane-docs.vercel.app/ |
 | License | MIT |
 
-When it is ready it installs itself into a Strutvane app with `node strut install:dashboards`.
+## Install
+
+```bash
+npm install @strutvane/dashboards
+node strut install:dashboards
+```
+
+The installer writes `config/dashboards.ts`, `app/dashboards/index.ts` (an example on your `User` model), `app/providers/dashboards.provider.ts`, adds `DASHBOARDS_CACHE_TTL` to `.env` and `.env.example`, and registers the provider. Running it twice changes nothing; `node strut remove dashboards` undoes the edits and keeps your files.
+
+## Declare a dashboard
+
+```bash
+node strut make:dashboard sales
+```
+
+```ts
+// app/dashboards/sales.ts
+import { count, type Dashboard, defineDashboard, stat, sum, table, trend } from '@strutvane/dashboards/server'
+import { Invoice } from '../models/invoice.ts'
+
+export const sales: Dashboard = defineDashboard({
+  name: 'sales',
+  label: 'Sales',
+  permission: 'dashboards.sales', // required: there are no public dashboards
+  widgets: [
+    stat({
+      name: 'revenue', label: 'Revenue', model: Invoice, aggregate: sum('total'),
+      dateField: 'issued_on', periods: ['30d', '7d'], compare: true, format: 'currency',
+    }),
+    trend({
+      name: 'per_day', label: 'Invoices per day', model: Invoice, aggregate: count(),
+      dateField: 'issued_on', interval: 'day', periods: ['30d', '90d'],
+    }),
+    table({
+      name: 'by_status', label: 'By status', model: Invoice, aggregate: count(),
+      groupBy: 'status', limit: 5,
+    }),
+  ],
+})
+```
+
+- **Widgets:** `stat` (one number; with `dateField` + `periods` it is a rolling window, and `compare: true` adds the previous window and the relative change), `trend` (per `hour`/`day`/`week`/`month`, every bucket included), `table` (the top `limit` groups of `groupBy`).
+- **Aggregates:** `count()`, `sum(col)`, `avg(col)`, `min(col)`, `max(col)`. Sums of integer and decimal columns are exact.
+- **Periods:** `<n><h|d|w|m|y>`, e.g. `24h`, `30d`, `12w`, `6m`, `1y` (UTC; weeks start on Monday). The first listed is the default.
+- **Typed:** column names come from your generated model types, so `sum('totl')` does not compile. Columns are checked again at boot: hidden and secret columns, ids and tenant columns can never be used.
+
+## Who sees what
+
+1. Signed-out requests get 401.
+2. A user sees a dashboard only with its `permission` (others get 404, as if it didn't exist).
+3. A user sees a widget only with `<table>.viewAny` on its model, and that permission's **row filter applies to the numbers**, so a widget never counts a row the user couldn't list. When your PermissionProvider limits readable fields, a widget over an unreadable column is hidden.
+4. Every number is computed inside the request's tenant; without a tenant, tenant-scoped widgets answer 403.
+
+Without a PermissionProvider (for example, before `@strutvane/auth` is installed) every dashboard is closed.
+
+## Endpoints
+
+| Request | Answer |
+|---|---|
+| `GET /api/_dashboards` | the dashboards you may open |
+| `GET /api/_dashboards/sales` | the layout: visible widgets, their periods and data URLs |
+| `GET /api/_dashboards/sales/widgets/revenue?period=7d` | one widget's data |
+
+Errors are RFC 9457 problems with stable codes (`validation_failed` with `period_not_allowed`, `payload_too_large`, `rate_limited`, …). Each dashboard also gets a sidebar entry.
+
+## Settings (`config/dashboards.ts`)
+
+| Key | Default | What |
+|---|---|---|
+| `enabled` | `true` | serve the endpoints |
+| `path` | `/api/_dashboards` | URL prefix |
+| `uiPath` | `/dashboards` | where the sidebar links (`<uiPath>/<name>`) |
+| `navigation` / `navigationGroup` | `true` / `Dashboards` | sidebar entries |
+| `cacheTtl` | `60` (`DASHBOARDS_CACHE_TTL`) | seconds a widget result is cached, per tenant, user and row filter; `0` = off |
+| `cacheStore` | app default | framework cache store |
+| `maxRows` | `20000` | most rows one widget may read; above it the widget asks for a shorter period |
+| `rateLimit` | `120` | widget requests per user per minute (`false` = off) |
+| `maxConcurrent` | `4` | computations at once in this process |
+| `timeoutMs` | `10000` | a slower widget answers 503 |
+
+## Limits of 0.1
+
+The framework's query builder can count but not yet sum or group in SQL, so sums, averages, minimums, maximums, tables and long trends read the matching rows (up to `maxRows`) and aggregate them in the server. Counts are always done in SQL. See `RFC.md` "Framework gaps". `@strutvane/ui` does not have a dashboard screen yet.
+
+## Development
+
+```bash
+npm ci
+npm run ci   # Biome, tsc, Vitest with coverage (real SQLite and PGlite), tsdown
+```
