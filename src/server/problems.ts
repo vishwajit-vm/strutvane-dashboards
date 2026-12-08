@@ -138,7 +138,7 @@ export function problemResponse(
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
   })
-  if (problem.code === 'method_not_allowed') headers.set('allow', 'GET, HEAD')
+  if (problem.code === 'method_not_allowed') headers.set('allow', 'GET')
   if (problem.retryAfter !== undefined) headers.set('retry-after', String(problem.retryAfter))
   return new Response(JSON.stringify(body), { status: problem.status, headers })
 }

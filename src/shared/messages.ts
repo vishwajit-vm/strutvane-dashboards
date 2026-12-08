@@ -18,7 +18,7 @@ export const DASHBOARDS_MESSAGES_EN: MessageCatalog = Object.freeze({
   'dashboards.problem.forbidden': 'You may not view this dashboard or widget.',
   'dashboards.problem.unauthenticated': 'Sign in to view dashboards.',
   'dashboards.problem.validation_failed': 'The dashboard request has invalid parameters.',
-  'dashboards.problem.method_not_allowed': 'Dashboards can only be read (GET or HEAD).',
+  'dashboards.problem.method_not_allowed': 'Dashboards can only be read (GET).',
   'dashboards.problem.payload_too_large':
     'This widget covers too many records to compute. Choose a shorter period.',
   'dashboards.problem.rate_limited': 'Too many dashboard requests. Wait a moment and try again.',
