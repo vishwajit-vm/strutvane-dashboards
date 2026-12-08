@@ -162,7 +162,7 @@ describe('cache', () => {
     return {
       store,
       get: vi.fn(async (key: string) => store.get(key)),
-      put: vi.fn(async (key: string, value: unknown) => {
+      put: vi.fn(async (key: string, value: unknown, _ttl?: number) => {
         store.set(key, value)
       }),
     }

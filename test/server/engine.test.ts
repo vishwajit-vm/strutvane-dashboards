@@ -7,7 +7,9 @@ import type { Connection } from '@strutvane/framework/database'
 import { runWithTenant } from '@strutvane/framework/database'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import {
+  type Aggregate,
   avg,
+  type ColumnsOf,
   count,
   max,
   min,
@@ -33,6 +35,8 @@ import {
   USER,
 } from '../support/fixture.ts'
 
+type InvoiceAggregate = Aggregate<ColumnsOf<typeof Invoice>>
+
 const scope = { actor: USER, filter: { op: 'true' } as const, maxRows: 1000, now: NOW }
 
 async function run(
@@ -53,7 +57,7 @@ const asStat = (data: unknown): StatData => data as StatData
 const asTrend = (data: unknown): TrendData => data as TrendData
 const asTable = (data: unknown): TableData => data as TableData
 
-const statOn = (aggregate: Parameters<typeof stat>[0]['aggregate'], compare = true): Widget =>
+const statOn = (aggregate: InvoiceAggregate, compare = true): Widget =>
   stat({
     name: 'w',
     label: 'W',
@@ -167,7 +171,7 @@ describe.each(ENGINES)('engine on %s', (engine) => {
     })
 
     test('a change from zero has no ratio; an empty sum is 0 and an empty avg is null', async () => {
-      const far = (aggregate: Parameters<typeof stat>[0]['aggregate']) =>
+      const far = (aggregate: InvoiceAggregate) =>
         stat({
           name: 'far',
           label: 'Far',

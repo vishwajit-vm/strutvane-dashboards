@@ -96,7 +96,7 @@ export function makeHandler(
 export async function call(
   handler: DashboardsHandler,
   path: string,
-  context: { readonly actor?: Actor | null; readonly tenantId?: string } = {},
+  context: { readonly actor?: Actor | null; readonly tenantId?: string | undefined } = {},
   method = 'GET',
 ): Promise<Answer> {
   const response = await handler.fetch(
