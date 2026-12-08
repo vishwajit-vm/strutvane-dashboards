@@ -59,15 +59,20 @@ Every B2B admin needs a home page of numbers (Filament widgets, Nova metrics). W
 
 1. No actor → 401 on every endpoint, before any permission call.
 2. The dashboard's `permission` via `PermissionProvider.can(actor, permission)`. Without it the dashboard is absent from the list and its URLs answer 404, the same answer as an unknown name (no enumeration). There are no public dashboards.
-3. Each widget's model: allowed like the framework's list route, when `can(<resource>.viewAny)` allows it or the `viewAny` row filter isn't FALSE; that filter is applied to every query. When the provider implements `filterableFields`, every column the widget reads must be readable, or the widget is forbidden (hidden from the layout, 403 for data).
-4. No `PermissionProvider` bound → every check denies (in every environment), with a boot warning.
+3. Each widget's model, by **both** authorities; either one refusing hides the widget (absent from the layout, 404 for data, the same answer as an unknown widget, given before the query is read):
+   - **the model's class policy**, exactly as the framework's CRUD API (`ResourceController`) authorizes the model's list, resolved through `PolicyRegistryToken` (explicit, then discovered in `app/policies`; a model without one is admins only, like a generated controller): `viewAny` must be allowed; the list scope (`before` → `viewScope` → a record-less `view`) is ANDed into every query; the policy's readable fields must include every column the widget reads (aggregate field, group-by column, date column); a `view(user, record)` that reads the record is asked per row wherever rows are read, and such a model's counts read rows too (bounded by `maxRows`) so they honour it. A malformed policy answer fails closed (500, logged);
+   - **the PermissionProvider**: `can(<resource>.viewAny)` or a `viewAny` row filter that isn't FALSE, that filter ANDed in too. When it implements `filterableFields` and returns a non-empty set for the resource, every column the widget reads must be in it; an empty set is read as "no field rules from this provider" (open question 5).
+   - `<resource>` defaults to the framework's permission name for the model, the class name in lowerCamel (`Invoice` → `invoice`), so grants and exclusions written for the CRUD API (for example `@strutvane/auth`'s wildcard exclusions for identity models) apply unchanged. A model must be a named class (`class Invoice extends Model('invoices') {}`).
+4. No `PermissionProvider` bound → every check denies (in every environment), with a boot warning. No policy registry bound → every widget is hidden, with a boot warning.
+5. The endpoints are answered from the `http.onRequest` hook, **before route middleware**, so the app's `throttle:api` doesn't apply. Every endpoint (list, layout, data) counts against this package's per-actor rate limit, every request runs within the time budget (access checks and cache included), and permission and policy decisions are memoised within one request.
+6. `path` must be a dedicated prefix: its last segment starts with `_`, and it may not be (or contain) a reserved prefix such as `/api`, `/api/v1` or `/auth`, nor overlap `uiPath`.
 
 ### Connections used (integration map §2; no new mechanism)
 
 | # | Mechanism | Use |
 |---|---|---|
 | 1 | Contracts | `Actor`, `PermissionProvider`, `QueryFilter`, `Problem`, `HttpRequestHookPayload`, `Logger` |
-| 2 | Container tokens | `PermissionProviderToken`, `LoggerToken`, `CacheManagerToken`, `HooksToken` (consumed); `DashboardsToken` (provided, app-bound) |
+| 2 | Container tokens | `PermissionProviderToken`, `PolicyRegistryToken`, `LoggerToken`, `CacheManagerToken`, `HooksToken` (consumed); `DashboardsToken` (provided, app-bound) |
 | 3 | Hooks | `http.onRequest`, handler `dashboards.serve`, after `auth.identity` |
 | 5 | package.json contributions | `strutvane.installer` (`install:dashboards`), `strutvane.commands` (`make:dashboard`) |
 | 6 | HTTP + manifest | the three JSON endpoints; `app.navigation` entries for the sidebar |
@@ -78,10 +83,10 @@ Docs/17 needs two rows: `DashboardsToken` (provided by the app, used by dashboar
 
 | Threat | Mitigation | Tests |
 |---|---|---|
-| **Cross-tenant leakage** through an aggregate | Every read goes through the builder inside `runWithTenant(request tenant)`; the ORM refuses tenant tables without a tenant (answered 403, never "all tenants"); PostgreSQL RLS is the second layer; the tenant column can never be grouped; cache keys include the tenant | `security.test.ts` "tenant isolation" on SQLite and PGlite: every widget kind, cache per tenant, missing and malformed tenant ids |
-| **Authorization bypass via aggregates** (counting rows the actor can't list; inferring a hidden column through `sum`/`min`) | `viewAny` row filter applied with `wherePolicy`; readable-fields check; hidden/secret columns refused at resolution; dashboard permission required; the row filter is part of the cache key | `security.test.ts` "authorization" |
+| **Cross-tenant leakage** through an aggregate | Every read goes through the builder inside `runWithTenant(request tenant)`; the ORM refuses tenant tables without a tenant (answered 403, never "all tenants"); PostgreSQL RLS is the second layer; the tenant column can never be grouped; cache keys include the tenant and the whole actor (so actor-referencing filters are keyed by their bound values), and the cache is read and written inside the tenant scope | `security.test.ts` "tenant isolation" on SQLite and PGlite: every widget kind, cache per tenant, missing and malformed tenant ids |
+| **Authorization bypass via aggregates** (counting rows the actor can't list; inferring a field the actor can't read through `sum`/`min`/grouping) | The class policy (as the CRUD API) AND the PermissionProvider: `viewAny`, list scope and provider filter ANDed with `wherePolicy`, per-row `view`, readable fields from both; resource names match the framework's; hidden/secret columns refused at resolution; dashboard permission required; hidden widgets answer like missing ones | `policy.test.ts` (both engines), `security.test.ts` "authorization" |
 | **Injection through parameters or paths** | The only parameter is `period`, matched exactly against the declared list; every other parameter is a 422; path segments must match `[a-z][a-z0-9_-]*` and are looked up in a `Map`; no SQL is ever built from strings here (bounds are bound values through `filter()`) | `security.test.ts` "injection" (SQL-looking periods, client-chosen columns/filters, encoded and prototype paths, parameter floods, huge parameter names) |
-| **Expensive queries / DoS** | Periods ≤ 10 years, ≤ 400 buckets, `maxRows` cap with 422, per-actor rate limit (429 + `Retry-After`), concurrency limit with bounded queue (503), time limit (503), result cache | `security.test.ts` "expensive queries", `engine.test.ts` row cap |
+| **Expensive queries / DoS** | Periods ≤ 10 years, ≤ 400 buckets, `maxRows` cap with 422; per-actor rate limit on every endpoint (429 + `Retry-After`); a time budget per request covering access checks, cache and computation (503), honouring client disconnects; a concurrency limit whose slots are freed at the time limit and whose queued waiters leave on deadline or abort (503); at most 2 computations per actor (429); identical requests coalesced; per-request memoised decisions; result cache | `security.test.ts` "expensive queries", `engine.test.ts` row cap |
 | **Information leaks in errors** | Problems carry codes and catalog messages only; 404 for forbidden dashboards; echoed parameter names truncated to 40 characters; issues capped at 10; unexpected errors logged, answered 500 | `handler.test.ts`, `security.test.ts` |
 | **A broken permission store or cache** | A throwing PermissionProvider → 500 (fail closed); a failing cache is logged and bypassed | `security.test.ts`, `handler.test.ts` |
 
@@ -95,6 +100,9 @@ Docs/17 needs two rows: `DashboardsToken` (provided by the app, used by dashboar
 6. **No manifest contribution point**: add-ons can't add their endpoints or screens to `/.well-known/strutvane.json`, so the UI learns about dashboards from the sidebar entry and `GET {base}`.
 7. **`@strutvane/ui` has no dashboard screen yet**: the sidebar links to `/dashboards/<name>`, which the UI must render from the JSON above (a ui RFC).
 8. **Core `Provider.boot(app)` receives the core `Application`**, which has no `navigation`; the provider adds sidebar entries only when the app object has one (the full framework `Application` does), found by a structural check.
+9. **`listScope` and `readableFieldsFor` are not exported** (framework 0.4.1 exports `PolicyRegistry`, `allows` and `hasAdminRole`, but not the helpers `ResourceController` uses to turn a policy into list constraints and readable fields). `server/policy.ts` re-states their rules; exporting them (and the generated controllers' admin-only fallback) would let every add-on authorize exactly like the CRUD API without a copy.
+10. **The query builder takes no `AbortSignal`**: a computation past its time limit frees its slot and is told to stop before its next query, but a query already sent runs to completion in the database (a statement timeout on the connection is the backstop).
+11. **Hook-served endpoints skip route middleware** (`throttle:api`, any app middleware): add-ons serving from `http.onRequest` must re-implement rate limits; a way to run named middleware for hook-served paths would remove that duplication.
 
 ## Compatibility & migration
 
@@ -115,3 +123,5 @@ Per-user layouts and saved filters, per-user time zones, scheduled digests (mail
 1. Should a dashboard also be allowed with `permission: null` for "every signed-in user"? 0.1 says no (deny by default).
 2. Should the sidebar entry's `path` come from the UI package's routing instead of `uiPath`?
 3. Per-bucket counting threshold (62): keep, or make it configurable?
+4. Should a model with a record-reading `view` keep pushing counts down to SQL (trusting `viewScope` to say exactly what `view` says, as the framework requires) instead of reading rows? 0.1 reads rows: correctness over reach.
+5. **For `@strutvane/auth`:** what does an empty `filterableFields` set mean? 0.4.1 returns one for resources without an auth `definePolicy`; 0.1 reads it as "no field rules from this provider" (the class policy's readable fields still apply). If auth means "no readable field", it should say so in the contract, and dashboards would then hide every column widget for such resources.

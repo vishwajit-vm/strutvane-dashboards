@@ -61,10 +61,16 @@ export const sales: Dashboard = defineDashboard({
 
 1. Signed-out requests get 401.
 2. A user sees a dashboard only with its `permission` (others get 404, as if it didn't exist).
-3. A user sees a widget only with `<table>.viewAny` on its model, and that permission's **row filter applies to the numbers**, so a widget never counts a row the user couldn't list. When your PermissionProvider limits readable fields, a widget over an unreadable column is hidden.
+3. A user sees a widget only when **both** of these allow it, exactly as for the model's own CRUD API:
+   - the model's **policy** (`app/policies/<model>.policy.ts`; a model without one is admins only): `viewAny`, its list scope (`viewScope`) **applied to the numbers**, its readable fields covering every column the widget reads, and a `view(user, record)` asked per row;
+   - your **PermissionProvider**: `<model>.viewAny` (the model's permission name, e.g. `invoice.viewAny` for `class Invoice`), whose row filter also applies to the numbers, and its readable fields when it reports some.
+
+   So a widget never counts a row, or sums a field, the user couldn't see through the API. A widget the user may not see is absent from the layout and answers 404, like one that doesn't exist.
 4. Every number is computed inside the request's tenant; without a tenant, tenant-scoped widgets answer 403.
 
-Without a PermissionProvider (for example, before `@strutvane/auth` is installed) every dashboard is closed.
+Without a PermissionProvider (for example, before `@strutvane/auth` is installed) every dashboard is closed. Models must be named classes (`export class Invoice extends Model('invoices') {}`), because policies and permissions are found by the class name.
+
+**Rate limits:** the endpoints are answered before route middleware runs, so your `throttle:api` does not cover them. Every request (list, layout and widget data) counts against `rateLimit`; each request has `timeoutMs` in total (access checks and cache included); one user may run two computations at once; identical requests share one computation.
 
 ## Endpoints
 
@@ -81,19 +87,19 @@ Errors are RFC 9457 problems with stable codes (`validation_failed` with `period
 | Key | Default | What |
 |---|---|---|
 | `enabled` | `true` | serve the endpoints |
-| `path` | `/api/_dashboards` | URL prefix |
+| `path` | `/api/_dashboards` | URL prefix; its last segment must start with `_`, and it may not be `/api`, `/api/v1`, `/auth` or another reserved prefix, nor overlap `uiPath` |
 | `uiPath` | `/dashboards` | where the sidebar links (`<uiPath>/<name>`) |
 | `navigation` / `navigationGroup` | `true` / `Dashboards` | sidebar entries |
 | `cacheTtl` | `60` (`DASHBOARDS_CACHE_TTL`) | seconds a widget result is cached, per tenant, user and row filter; `0` = off |
 | `cacheStore` | app default | framework cache store |
 | `maxRows` | `20000` | most rows one widget may read; above it the widget asks for a shorter period |
-| `rateLimit` | `120` | widget requests per user per minute (`false` = off) |
+| `rateLimit` | `120` | requests (every endpoint) per user per minute (`false` = off) |
 | `maxConcurrent` | `4` | computations at once in this process |
-| `timeoutMs` | `10000` | a slower widget answers 503 |
+| `timeoutMs` | `10000` | time per request, access checks and cache included; a slower one answers 503 |
 
 ## Limits of 0.1
 
-The framework's query builder can count but not yet sum or group in SQL, so sums, averages, minimums, maximums, tables and long trends read the matching rows (up to `maxRows`) and aggregate them in the server. Counts are always done in SQL. See `RFC.md` "Framework gaps". `@strutvane/ui` does not have a dashboard screen yet.
+The framework's query builder can count but not yet sum or group in SQL, so sums, averages, minimums, maximums, tables and long trends read the matching rows (up to `maxRows`) and aggregate them in the server. Counts are done in SQL, except on a model whose policy's `view` reads the record (then counts read rows too, so they honour it). See `RFC.md` "Framework gaps". `@strutvane/ui` does not have a dashboard screen yet.
 
 ## Development
 
