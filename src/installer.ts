@@ -1,21 +1,31 @@
 /**
- * `@strutvane/dashboards/installer`: what `node strut install:dashboards` runs (declared as
- * `strutvane.installer` in package.json, blueprint §3.3). It installs dashboards completely, in one
- * transaction the framework's devkit previews (`--dry-run --diff`) and commits or rolls back:
+ * `@strutvane/dashboards/installer`: what `node strut add dashboards` runs (and, from framework
+ * 0.5, `node strut install:dashboards`; declared as `strutvane.installer` in package.json,
+ * blueprint §3.3). It installs dashboards completely, in one transaction the framework's devkit
+ * previews (`--dry-run --diff`) and commits or rolls back:
  *
  * 1. `config/dashboards.ts`: the settings (kept if it exists: it is the app's).
  * 2. `config/index.ts`: lists it under the `dashboards` key, so `config('dashboards')` loads it.
  * 3. `.env` / `.env.example`: `DASHBOARDS_CACHE_TTL=60`.
- * 4. `app/dashboards/index.ts`: the app's dashboard list, with an example on the skeleton's `User`
- *    model when there is one (kept if it exists).
+ * 4. `app/dashboards/index.ts`: the app's dashboard list, empty, with a commented guide to a
+ *    first dashboard on one of the app's own models (kept if it exists). It registers no widget on
+ *    any model: a fresh app has only `User`, and the skeleton's `UserPolicy` lets nobody list users,
+ *    so an example on it would be empty for everyone (acceptance J-03). Opening users to a dashboard
+ *    is an authorization decision the developer makes in their own policy; the installer never
+ *    edits `app/policies/*` and only explains how (in the file, the README and its last message).
  * 5. `app/providers/dashboards.provider.ts`: the provider with that list (kept if it exists).
  * 6. `bootstrap/providers.ts`: registers that provider (an older app with `strutvane.config.ts`
  *    gets it through the framework's config patcher instead).
  *
  * Nothing here hard-codes another package, install order never changes the result, and running it
  * twice changes nothing the second time. A file that doesn't look like the skeleton's is never
- * guessed at: the installer prints the line to add by hand instead. `uninstall` reverses steps 2,
- * 3 and 6 and keeps the app's own files (1, 4, 5: they may hold the developer's work).
+ * guessed at: the installer prints the line to add by hand instead.
+ *
+ * `uninstall` undoes everything install wrote, so the app still type-checks once the package is
+ * gone (acceptance J-08): it reverses steps 2, 3 and 6, and deletes the files of steps 1, 4 and 5
+ * while they are exactly as installed (by this version or by 0.1.0). A file the developer changed is kept (it may hold
+ * their work); when it still imports `@strutvane/dashboards` the uninstaller names it and says it
+ * will no longer compile.
  *
  * @module
  */
@@ -43,6 +53,7 @@ export const INSTALL_PATHS: {
   readonly provider: string
   readonly providers: string
   readonly legacyConfig: string
+  /** Not read since 0.1.1 (the example no longer depends on `User`); kept for compatibility. */
   readonly userModel: string
 } = Object.freeze({
   config: 'config/dashboards.ts',
@@ -82,8 +93,60 @@ export default defineConfig((env) => ({
 }))
 `
 
-/** `app/dashboards/index.ts` when the app has the skeleton's `User` model. */
-export const DASHBOARDS_TEMPLATE = `// Your dashboards. Add one with: node strut make:dashboard <name>
+/**
+ * `app/dashboards/index.ts`: no dashboard yet, and a commented guide to a first one on one of the
+ * app's own models. It compiles and boots as written (`test/example.test.ts`).
+ */
+export const DASHBOARDS_TEMPLATE = `// Your dashboards (@strutvane/dashboards), served as JSON under /api/_dashboards.
+//
+// Add one on one of your own models:
+//   node strut make:dashboard content
+// writes app/dashboards/content.ts and lists it below. By hand, for a Post model, it looks like:
+//
+//   import { count, type Dashboard, defineDashboard, stat, trend } from '@strutvane/dashboards/server'
+//   import { Post } from '../models/post.ts'
+//
+//   const content: Dashboard = defineDashboard({
+//     name: 'content',
+//     label: 'Content',
+//     permission: 'dashboards.content', // grant it to the roles that should see the dashboard
+//     widgets: [
+//       stat({ name: 'posts', label: 'Posts', model: Post, aggregate: count(),
+//         dateField: 'created_at', periods: ['30d', '7d'], compare: true }),
+//       trend({ name: 'per_day', label: 'Posts per day', model: Post, aggregate: count(),
+//         dateField: 'created_at', interval: 'day', periods: ['30d'] }),
+//     ],
+//   })
+//
+// and then [content] in the list below.
+//
+// Who sees a widget: whoever the model's own policy lets list its rows (viewAny, and its
+// viewScope limits the numbers), and who has the <model>.viewAny permission.
+//
+// Users: app/policies/user.policy.ts lets nobody list users, admins included, so a dashboard on
+// User stays empty until you allow it there yourself: add viewAny(user) and viewScope(user)
+// returning hasAdminRole(user), and let view() admit admins too (the README has the whole file).
+// That rule then applies wherever the policy is checked: your own authorize()/allows() calls and
+// any users API or screen you add.
+import type { Dashboard } from '@strutvane/dashboards/server'
+
+export const dashboards: readonly Dashboard[] = []
+`
+
+/**
+ * The same file as {@link DASHBOARDS_TEMPLATE}. Until 0.1.0 an app without a `User` model got this
+ * shorter file; every app now gets the one above. Kept so imports of it keep working.
+ *
+ * @deprecated Use {@link DASHBOARDS_TEMPLATE}.
+ */
+export const EMPTY_DASHBOARDS_TEMPLATE: string = DASHBOARDS_TEMPLATE
+
+/**
+ * The `app/dashboards/index.ts` files 0.1.0 wrote, so `node strut remove dashboards` also deletes
+ * them while unchanged in an app that installed 0.1.0 and then upgraded.
+ */
+const INDEX_FILES_0_1_0: readonly string[] = [
+  `// Your dashboards. Add one with: node strut make:dashboard <name>
 // A dashboard needs its permission (e.g. dashboards.overview); each widget also needs what the
 // model's own API needs: its policy's viewAny (whose list scope applies) and <model>.viewAny
 // (e.g. user.viewAny), so the numbers match the list screens.
@@ -117,14 +180,21 @@ const overview: Dashboard = defineDashboard({
 })
 
 export const dashboards: readonly Dashboard[] = [overview]
-`
-
-/** `app/dashboards/index.ts` for an app without a `User` model. */
-export const EMPTY_DASHBOARDS_TEMPLATE = `// Your dashboards. Add one with: node strut make:dashboard <name>
+`,
+  `// Your dashboards. Add one with: node strut make:dashboard <name>
 import type { Dashboard } from '@strutvane/dashboards/server'
 
 export const dashboards: readonly Dashboard[] = []
-`
+`,
+]
+
+/**
+ * The installer's last message: what to do next. Dashboards come from the app's own models, and a
+ * dashboard on users needs a decision only the developer can make (their `UserPolicy`).
+ */
+export const NEXT_STEPS: string =
+  "Dashboards are served under /api/_dashboards; there is none yet. Next: node strut make:dashboard <name> writes app/dashboards/<name>.ts on one of your own models and lists it in app/dashboards/index.ts; grant its permission (e.g. dashboards.<name>) to the roles that should see it. A widget shows only what the model's policy lets the user list. " +
+  'For a dashboard on users: app/policies/user.policy.ts lets nobody list users, admins included, so add viewAny(user) and viewScope(user) there yourself, and let view() admit the same users (for example, admins; the dashboards README has the whole file). That rule then applies wherever the policy is checked (your own authorize()/allows() calls, and any users API or screen you add), not only to dashboards. The installer never edits your policies.'
 
 /** `app/providers/dashboards.provider.ts`: the provider, with the app's dashboards. */
 export const PROVIDER_TEMPLATE = `// The dashboards provider, with your dashboards (app/dashboards/index.ts).
@@ -195,8 +265,58 @@ async function unregisterProvider(ctx: DevkitInstallContext): Promise<void> {
     await ctx.config.unregisterProvider('./app/providers/dashboards.provider.ts')
 }
 
+/** Line endings don't make a file "changed": a Windows checkout may have turned LF into CRLF. */
+const sameText = (a: string, b: string): boolean =>
+  a.replace(/\r\n/g, '\n') === b.replace(/\r\n/g, '\n')
+
+/** Imports of this package, the reason a kept file stops compiling once it is uninstalled. */
+const IMPORTS_DASHBOARDS = /from\s+['"]@strutvane\/dashboards(?:\/[^'"]*)?['"]/
+
+/** Relative `./x.ts` imports of `app/dashboards/index.ts`: the dashboards `make:dashboard` wrote. */
+function listedDashboards(index: string): string[] {
+  const files: string[] = []
+  for (const match of index.matchAll(/from\s+['"]\.\/([\w-]+\.ts)['"]/g))
+    if (match[1] !== undefined) files.push(`app/dashboards/${match[1]}`)
+  return files
+}
+
 /**
- * The installer, loaded by `node strut install:dashboards` / `node strut remove dashboards`.
+ * Delete the files install wrote while they are exactly as written (steps 1, 4, 5), and name every
+ * kept file that still imports this package: once `node strut remove` uninstalls it, those no
+ * longer compile, and only the developer can say whether their work in them should go.
+ */
+async function removeInstalledFiles(ctx: DevkitInstallContext): Promise<void> {
+  const owned: readonly (readonly [string, readonly string[]])[] = [
+    [INSTALL_PATHS.config, [CONFIG_TEMPLATE]],
+    [INSTALL_PATHS.dashboards, [DASHBOARDS_TEMPLATE, ...INDEX_FILES_0_1_0]],
+    [INSTALL_PATHS.provider, [PROVIDER_TEMPLATE]],
+  ]
+  const kept: string[] = []
+  for (const [path, templates] of owned) {
+    const source = await readIfExists(ctx, path)
+    if (source === undefined) continue
+    if (templates.some((template) => sameText(source, template))) await ctx.fs.remove(path)
+    else kept.push(path)
+  }
+  const index = await readIfExists(ctx, INSTALL_PATHS.dashboards)
+  if (index !== undefined && kept.includes(INSTALL_PATHS.dashboards))
+    for (const path of listedDashboards(index)) if (!kept.includes(path)) kept.push(path)
+  const breaking: string[] = []
+  for (const path of kept) {
+    const source = await readIfExists(ctx, path)
+    if (source !== undefined && IMPORTS_DASHBOARDS.test(source)) breaking.push(path)
+  }
+  const harmless = kept.filter((path) => !breaking.includes(path))
+  if (harmless.length > 0)
+    ctx.log.info(`Kept ${harmless.join(', ')}: you changed it since install.`)
+  if (breaking.length > 0)
+    ctx.log.warn(
+      `Kept ${breaking.join(', ')} because you changed or added them, but they import @strutvane/dashboards, which is being uninstalled: npm run typecheck fails until you delete them (or remove those imports).`,
+    )
+}
+
+/**
+ * The installer, loaded by `node strut add dashboards` / `node strut remove dashboards`.
  *
  * @example
  * await runInstaller(installer, { projectRoot: '/srv/crm', dryRun: true })
@@ -214,17 +334,10 @@ export const installer: DevkitInstaller = defineInstaller({
         comment: 'Seconds to cache each widget result (per tenant, user and row filter). 0: off.',
       },
     ])
-    const hasUser = await ctx.fs.exists(INSTALL_PATHS.userModel)
-    await writeOnce(
-      ctx,
-      INSTALL_PATHS.dashboards,
-      hasUser ? DASHBOARDS_TEMPLATE : EMPTY_DASHBOARDS_TEMPLATE,
-    )
+    await writeOnce(ctx, INSTALL_PATHS.dashboards, DASHBOARDS_TEMPLATE)
     await writeOnce(ctx, INSTALL_PATHS.provider, PROVIDER_TEMPLATE)
     await registerProvider(ctx)
-    ctx.log.info(
-      `Dashboards are served under /api/_dashboards. Add one with node strut make:dashboard <name>; grant its permission (e.g. dashboards.overview) to the roles that should see it.`,
-    )
+    ctx.log.info(NEXT_STEPS)
   },
   async uninstall(ctx: DevkitInstallContext): Promise<void> {
     await unregisterProvider(ctx)
@@ -235,9 +348,7 @@ export const installer: DevkitInstaller = defineInstaller({
         await ctx.fs.write(INSTALL_PATHS.configIndex, edited, { overwrite: true })
     }
     await ctx.env.remove(ENV_KEYS)
-    ctx.log.info(
-      `${INSTALL_PATHS.config}, ${INSTALL_PATHS.dashboards} and ${INSTALL_PATHS.provider} were kept: delete them if you no longer need them.`,
-    )
+    await removeInstalledFiles(ctx)
   },
 })
 

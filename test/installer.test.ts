@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { checkIdempotent, runInstaller } from '@strutvane/framework/devkit'
 import { afterEach, describe, expect, test } from 'vitest'
+import { addToIndex } from '../src/commands.ts'
 import { addConfigKey, addProvider, removeConfigKey, removeProvider } from '../src/install/patch.ts'
 import installerDefault, {
   CONFIG_TEMPLATE,
@@ -14,8 +15,10 @@ import installerDefault, {
   EMPTY_DASHBOARDS_TEMPLATE,
   INSTALL_PATHS,
   installer,
+  NEXT_STEPS,
   PROVIDER_TEMPLATE,
 } from '../src/installer.ts'
+import { SKELETON_USER_MODEL, SKELETON_USER_POLICY } from './support/skeleton.ts'
 
 const PROVIDERS = `// The service providers that run at boot.
 import type { AnyProvider } from '@strutvane/framework'
@@ -33,12 +36,53 @@ import cache from './cache.ts'
 export default { app, cache } satisfies ConfigFiles
 `
 
+/** The `app/dashboards/index.ts` 0.1.0 wrote for an app with a `User` model (main c5abfb1). */
+const LEGACY_USER_INDEX = `// Your dashboards. Add one with: node strut make:dashboard <name>
+// A dashboard needs its permission (e.g. dashboards.overview); each widget also needs what the
+// model's own API needs: its policy's viewAny (whose list scope applies) and <model>.viewAny
+// (e.g. user.viewAny), so the numbers match the list screens.
+import { count, type Dashboard, defineDashboard, stat, trend } from '@strutvane/dashboards/server'
+import { User } from '../models/user.ts'
+
+const overview: Dashboard = defineDashboard({
+  name: 'overview',
+  label: 'Overview',
+  permission: 'dashboards.overview',
+  widgets: [
+    stat({
+      name: 'new_users',
+      label: 'New users',
+      model: User,
+      aggregate: count(),
+      dateField: 'created_at',
+      periods: ['30d', '7d'],
+      compare: true,
+    }),
+    trend({
+      name: 'sign_ups',
+      label: 'Sign-ups per day',
+      model: User,
+      aggregate: count(),
+      dateField: 'created_at',
+      interval: 'day',
+      periods: ['30d'],
+    }),
+  ],
+})
+
+export const dashboards: readonly Dashboard[] = [overview]
+`
+
+const USER_POLICY_PATH = 'app/policies/user.policy.ts'
+
 const temps: string[] = []
 afterEach(() => {
   for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-function skeleton(options: { readonly user?: boolean } = {}): string {
+function skeleton(
+  options: { readonly user?: boolean; readonly policy?: string | null } = {},
+): string {
   const root = mkdtempSync(join(tmpdir(), 'dashboards-install-'))
   temps.push(root)
   mkdirSync(join(root, 'bootstrap'), { recursive: true })
@@ -46,7 +90,14 @@ function skeleton(options: { readonly user?: boolean } = {}): string {
   mkdirSync(join(root, 'app', 'models'), { recursive: true })
   writeFileSync(join(root, 'bootstrap', 'providers.ts'), PROVIDERS)
   writeFileSync(join(root, 'config', 'index.ts'), CONFIG_INDEX)
-  if (options.user !== false) writeFileSync(join(root, INSTALL_PATHS.userModel), '// user\n')
+  if (options.user !== false) {
+    writeFileSync(join(root, INSTALL_PATHS.userModel), SKELETON_USER_MODEL)
+    const policy = options.policy === undefined ? SKELETON_USER_POLICY : options.policy
+    if (policy !== null) {
+      mkdirSync(join(root, 'app', 'policies'), { recursive: true })
+      writeFileSync(join(root, USER_POLICY_PATH), policy)
+    }
+  }
   writeFileSync(join(root, '.env'), 'APP_NAME=Blog\n')
   writeFileSync(join(root, '.env.example'), 'APP_NAME=\n')
   writeFileSync(join(root, 'package.json'), '{ "name": "blog", "private": true }\n')
@@ -79,10 +130,42 @@ describe('installer', () => {
     expect(installerDefault).toBe(installer)
   })
 
-  test('an app without a User model gets an empty dashboards file', async () => {
-    const root = skeleton({ user: false })
-    await runInstaller(installer, { projectRoot: root })
-    expect(read(root, INSTALL_PATHS.dashboards)).toBe(EMPTY_DASHBOARDS_TEMPLATE)
+  test('every app gets the same example file: no widget on any model, and a guide (J-03)', async () => {
+    for (const root of [skeleton(), skeleton({ user: false })]) {
+      const result = await runInstaller(installer, { projectRoot: root })
+      const index = read(root, INSTALL_PATHS.dashboards)
+      expect(index).toBe(DASHBOARDS_TEMPLATE)
+      expect(EMPTY_DASHBOARDS_TEMPLATE).toBe(DASHBOARDS_TEMPLATE)
+      // Nothing but the type import is live code: no model is imported, no widget is declared.
+      const live = index.split('\n').filter((line) => line !== '' && !line.startsWith('//'))
+      expect(live).toEqual([
+        "import type { Dashboard } from '@strutvane/dashboards/server'",
+        'export const dashboards: readonly Dashboard[] = []',
+      ])
+      expect(index).toContain('node strut make:dashboard')
+      expect(index).toContain('app/policies/user.policy.ts lets nobody list users')
+      const messages = result.messages.map((message) => message.message)
+      expect(messages.at(-1)).toBe(NEXT_STEPS)
+    }
+    expect(NEXT_STEPS).toContain('node strut make:dashboard <name>')
+    expect(NEXT_STEPS).toContain('add viewAny(user) and viewScope(user) there yourself')
+    expect(NEXT_STEPS).toContain('The installer never edits your policies.')
+  })
+
+  test('never touches app/policies, on install or uninstall', async () => {
+    const root = skeleton()
+    const mine = 'export default class PostPolicy {}\n'
+    writeFileSync(join(root, 'app', 'policies', 'post.policy.ts'), mine)
+    const installed = await runInstaller(installer, { projectRoot: root })
+    const undone = await runInstaller(installer, { projectRoot: root, mode: 'uninstall' })
+    for (const result of [installed, undone])
+      expect(
+        result.changes
+          .map((change) => change.path)
+          .filter((path) => path.startsWith('app/policies/')),
+      ).toEqual([])
+    expect(read(root, USER_POLICY_PATH)).toBe(SKELETON_USER_POLICY)
+    expect(read(root, 'app/policies/post.policy.ts')).toBe(mine)
   })
 
   test('is idempotent and keeps the app-owned files', async () => {
@@ -124,16 +207,72 @@ describe('installer', () => {
     expect(undone.committed).toBe(true)
   })
 
-  test('uninstall restores provider and config byte for byte and keeps the app files', async () => {
+  test('uninstall undoes everything install wrote, byte for byte (J-08)', async () => {
     const root = skeleton()
     await runInstaller(installer, { projectRoot: root })
-    await runInstaller(installer, { projectRoot: root, mode: 'uninstall' })
+    const undone = await runInstaller(installer, { projectRoot: root, mode: 'uninstall' })
     expect(read(root, 'bootstrap/providers.ts')).toBe(PROVIDERS)
     expect(read(root, 'config/index.ts')).toBe(CONFIG_INDEX)
+    expect(read(root, USER_POLICY_PATH)).toBe(SKELETON_USER_POLICY)
     expect(read(root, '.env')).not.toContain('DASHBOARDS_CACHE_TTL')
-    expect(existsSync(join(root, INSTALL_PATHS.config))).toBe(true)
+    // Nothing left that imports the uninstalled package (so `npm run typecheck` still passes).
+    expect(existsSync(join(root, INSTALL_PATHS.config))).toBe(false)
+    expect(existsSync(join(root, INSTALL_PATHS.dashboards))).toBe(false)
+    expect(existsSync(join(root, INSTALL_PATHS.provider))).toBe(false)
+    expect(undone.messages.filter((message) => message.level === 'warn')).toEqual([])
+  })
+
+  test('uninstall keeps files the developer changed or added, and names the ones that stop compiling', async () => {
+    const root = skeleton()
+    await runInstaller(installer, { projectRoot: root })
+    // What `node strut make:dashboard content` leaves behind: a new file listed in the index.
+    writeFileSync(
+      join(root, 'app', 'dashboards', 'content.ts'),
+      "import { type Dashboard, defineDashboard } from '@strutvane/dashboards/server'\nexport const content: Dashboard = defineDashboard({ name: 'content', label: 'Content', permission: 'dashboards.content', widgets: [] })\n",
+    )
+    const listed = addToIndex(read(root, INSTALL_PATHS.dashboards), 'content')
+    if (listed === undefined) throw new Error('make:dashboard could not list the dashboard')
+    writeFileSync(join(root, INSTALL_PATHS.dashboards), listed)
+    writeFileSync(join(root, INSTALL_PATHS.config), `${CONFIG_TEMPLATE}// tuned\n`)
+    const undone = await runInstaller(installer, { projectRoot: root, mode: 'uninstall' })
     expect(existsSync(join(root, INSTALL_PATHS.dashboards))).toBe(true)
-    expect(existsSync(join(root, INSTALL_PATHS.provider))).toBe(true)
+    expect(existsSync(join(root, 'app', 'dashboards', 'content.ts'))).toBe(true)
+    expect(existsSync(join(root, INSTALL_PATHS.config))).toBe(true)
+    // The provider was not changed, so it goes (it only imports the package and the index).
+    expect(existsSync(join(root, INSTALL_PATHS.provider))).toBe(false)
+    const warnings = undone.messages.filter((message) => message.level === 'warn')
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]?.message).toContain(
+      'app/dashboards/index.ts, app/dashboards/content.ts because you changed or added them',
+    )
+    expect(warnings[0]?.message).toContain('npm run typecheck fails until you delete them')
+    const infos = undone.messages.map((message) => message.message).join('\n')
+    expect(infos).toContain('Kept config/dashboards.ts: you changed it since install.')
+  })
+
+  test('uninstall treats CRLF copies of the installed files as unchanged', async () => {
+    const root = skeleton()
+    await runInstaller(installer, { projectRoot: root })
+    for (const path of [INSTALL_PATHS.config, INSTALL_PATHS.dashboards])
+      writeFileSync(join(root, path), read(root, path).replace(/\n/g, '\r\n'))
+    await runInstaller(installer, { projectRoot: root, mode: 'uninstall' })
+    expect(existsSync(join(root, INSTALL_PATHS.config))).toBe(false)
+    expect(existsSync(join(root, INSTALL_PATHS.dashboards))).toBe(false)
+  })
+
+  test('uninstall also deletes the unchanged index files 0.1.0 wrote', async () => {
+    const legacy = [
+      LEGACY_USER_INDEX,
+      "// Your dashboards. Add one with: node strut make:dashboard <name>\nimport type { Dashboard } from '@strutvane/dashboards/server'\n\nexport const dashboards: readonly Dashboard[] = []\n",
+    ]
+    for (const index of legacy) {
+      const root = skeleton()
+      await runInstaller(installer, { projectRoot: root })
+      writeFileSync(join(root, INSTALL_PATHS.dashboards), index)
+      const undone = await runInstaller(installer, { projectRoot: root, mode: 'uninstall' })
+      expect(existsSync(join(root, INSTALL_PATHS.dashboards))).toBe(false)
+      expect(undone.messages.filter((message) => message.level === 'warn')).toEqual([])
+    }
   })
 
   test('a dry run writes nothing', async () => {

@@ -12,7 +12,7 @@ Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboard
 
 ## Status
 
-- Version `0.0.0` with a `minor` changeset → `0.1.0` (plain 0.x, decision #137). Not on npm. Branch `feat/dashboards-0.1`. See `NEXT.md`, `RFC.md` and `RELEASE-READINESS.md`.
+- 0.1.0 is on npm. 0.1.1 (acceptance fixes of 2026-12-12: no example on `User`, a complete uninstall, README) is on `fix/0.1.1`. See `NEXT.md`, `RFC.md` and `RELEASE-READINESS.md`.
 - Built against `@strutvane/framework` 0.4.1; peer and `strutvane.compat` are `^0.4.0`.
 
 ## Code map
@@ -31,7 +31,7 @@ Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboard
 | `src/server/limiter.ts` | Per-actor rate limit (every endpoint), per-request time budget, concurrency, per-actor in-flight cap, coalescing |
 | `src/server/problems.ts` | RFC 9457 problems |
 | `src/provider.ts` | Provider: config, `http.onRequest` (`dashboards.serve`), navigation, `DashboardsToken` |
-| `src/installer.ts`, `src/install/patch.ts` | `node strut install:dashboards` |
+| `src/installer.ts`, `src/install/patch.ts` | `node strut add dashboards` (`install:dashboards` from framework 0.5) |
 | `src/commands.ts` | `node strut make:dashboard` |
 | `test/` | Real engines (node:sqlite, PGlite), attack-style tests, type-level tests (`*.test-d.ts`) |
 
@@ -44,4 +44,5 @@ Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboard
 - The 0.4 builder has `count()` but no `SUM`/`GROUP BY`: only `server/engine.ts` should change when push-down lands (RFC "Framework gaps" 1).
 - Test files run one at a time (`fileParallelism: false`): the ORM's connection and schema registry are process-wide.
 - `@ts-expect-error` in `test/types.test-d.ts` must sit on the line that errors (Biome may reflow objects).
+- The installer **never edits app-owned authorization files** (`app/policies/*`; the lead's decision, 2026-12-13). The generated `app/dashboards/index.ts` has no dashboard, only a guide: the skeleton's `UserPolicy` lets nobody list users, so an example on `User` would be empty (J-03). The README shows the `UserPolicy` a developer can write; `test/example.test.ts` runs that exact block and type-checks/boots the generated files from a temp app under `.vitest/`.
 - Synced files (see ECOSYSTEM §5) come from strutvane-tooling; this repo is not yet a target in `tooling/manifest.json` (see NEXT.md).

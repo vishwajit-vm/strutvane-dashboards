@@ -1,6 +1,17 @@
 # NEXT.md: `feat/dashboards-0.1` (`@strutvane/dashboards` 0.1.0)
 
-Branch state for the next session (human or AI). Status as of 2026-12-08, written by an agent session: numbers are *(agent-reported)* until the coordinator re-runs the gate.
+## `fix/0.1.1` (2026-12-12/13, agent for the account A coordinator): 0.1.1 patch, not merged (PR #8)
+
+From the acceptance run of 2026-12-12 (`packages/_work/_acceptance/ACCEPTANCE-2026-12-12.md`, J-03, J-05, J-07, J-08, J-12):
+- **J-03 root cause:** the skeleton's `UserPolicy` has only `view` (own record), so `viewAny` on users is refused for everyone, admins included; the handler applies the class policy like the CRUD API, so both example widgets on `User` were hidden (404). Verified live on the acceptance app (restored afterwards).
+- **J-03 fix (the lead's decision, 2026-12-13: "No, safer fix"; the first version edited `UserPolicy` and was dropped):** the installer never edits `app/policies/*`. `app/dashboards/index.ts` now has no dashboard, only a commented guide; the last install message (`NEXT_STEPS`) says: `make:dashboard` on your own model, and for users, the rules to add to `UserPolicy` yourself and what else they open. The README has the full `UserPolicy` example. `EMPTY_DASHBOARDS_TEMPLATE` is now a deprecated alias of `DASHBOARDS_TEMPLATE`; `INSTALL_PATHS.userModel` is no longer read (kept for compatibility).
+- **J-08:** `uninstall` deletes the files install wrote while unchanged (also 0.1.0's index files) and names kept files that import the package.
+- Tests: `test/example.test.ts` (generated index + provider type-check with strict settings via `tsc` and boot through `createApp`; control: skeleton `UserPolicy` hides a users dashboard from an admin; the README's `UserPolicy` block, run as written, shows it to admins only with all rows counted); `test/installer.test.ts` (no model/widget in the example, next-step message, `app/policies/*` never touched on install or uninstall, full uninstall, kept files and warning, CRLF, 0.1.0 files).
+- README: `node strut add dashboards` (`install:dashboards` from framework 0.5); "not published" gone; sidebar entry and `/dashboards/<name>` screen wait for RFC-0016 (J-12).
+- Note: `users` is an internal table in framework 0.4 (no generated CRUD API), so the README says a `UserPolicy` rule applies to the app's own `authorize()`/`allows()` calls and any users API or screen the app adds.
+- Patch changeset `.changeset/dashboards-example-and-remove.md`. Not versioned.
+- Gate *(agent-reported)*: 196 tests passed, coverage 97.9 / 93.45 / 100 / 99.18 (stmts / branches / funcs / lines), build OK, in each of 3 consecutive `npm run ci` runs (exit 0), after the rework.
+- Next: coordinator re-runs the gate, versions 0.1.1, merges the PR.
 
 ## Done
 

@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Package | `@strutvane/dashboards` (0.1, not published yet) |
+| Package | [`@strutvane/dashboards`](https://www.npmjs.com/package/@strutvane/dashboards) 0.1 |
 | Needs | `@strutvane/framework` ^0.4.0 (peer) |
 | Part of | [Strutvane](https://github.com/vishwajit-vm/strutvane), a TypeScript framework and package ecosystem for B2B apps, in the spirit of Laravel |
 | Design | [`RFC.md`](RFC.md) (scope, threat model, framework gaps) |
@@ -14,11 +14,49 @@
 ## Install
 
 ```bash
-npm install @strutvane/dashboards
-node strut install:dashboards
+node strut add dashboards
 ```
 
-The installer writes `config/dashboards.ts`, `app/dashboards/index.ts` (an example on your `User` model), `app/providers/dashboards.provider.ts`, adds `DASHBOARDS_CACHE_TTL` to `.env` and `.env.example`, and registers the provider. Running it twice changes nothing; `node strut remove dashboards` undoes the edits and keeps your files.
+`node strut add` installs the npm package and runs its installer in one step. (With framework 0.5 or later, `npm install @strutvane/dashboards` followed by `node strut install:dashboards` does the same; framework 0.4 has only `node strut add`.)
+
+The installer writes `config/dashboards.ts`, `app/dashboards/index.ts`, `app/providers/dashboards.provider.ts`, adds `DASHBOARDS_CACHE_TTL` to `.env` and `.env.example`, and registers the provider. Running it twice changes nothing. It never edits your policies (`app/policies/*`).
+
+`app/dashboards/index.ts` starts with **no dashboard**: a fresh app has no model of its own yet, so the file only holds a commented guide. It compiles and boots as it is, and `GET /api/_dashboards` answers an empty list.
+
+**Next step:** create a dashboard on one of your own models:
+
+```bash
+node strut make:dashboard content   # writes app/dashboards/content.ts and lists it in app/dashboards/index.ts
+```
+
+Add its widgets, then grant its permission (`dashboards.content`) to the roles that should see it. A widget shows only what the model's policy lets the user list (see [Who sees what](#who-sees-what)).
+
+**A dashboard on users** needs a decision only you can make. The skeleton's `app/policies/user.policy.ts` lets nobody list users, admins included, so every widget on `User` stays hidden (and its URL answers 404) until you add the rules yourself. For example, to let admins see users (everyone else still sees only their own record):
+
+```ts
+// app/policies/user.policy.ts
+import { type AuthUser, hasAdminRole } from '@strutvane/framework'
+import type { User } from '../models/user.ts'
+
+export default class UserPolicy {
+  viewAny(actor: AuthUser | null): boolean {
+    return hasAdminRole(actor)
+  }
+
+  // view() and viewScope() must agree: widgets that read rows ask view() for each one.
+  view(actor: AuthUser | null, user: User): boolean {
+    return hasAdminRole(actor) || (actor !== null && String(actor.id) === String(user.id))
+  }
+
+  viewScope(actor: AuthUser | null): boolean {
+    return hasAdminRole(actor)
+  }
+}
+```
+
+That rule applies wherever the `UserPolicy` is checked, not only to dashboards: your own `authorize()` / `allows()` calls, and any users API or screen you add (framework 0.4 generates none: `users` is an internal table). The user must also have the `user.viewAny` permission, which the skeleton's `admin` role has.
+
+`node strut remove dashboards` undoes everything the installer did: the provider and config registrations and the `.env` keys, and it deletes the files it wrote while they are still as written (including the ones 0.1.0 wrote). Files you changed or added (for example from `make:dashboard`) are kept; the ones that import `@strutvane/dashboards` are named, because they no longer compile once the package is gone, so delete them (or their imports) before `npm run typecheck`.
 
 ## Declare a dashboard
 
@@ -80,7 +118,9 @@ Without a PermissionProvider (for example, before `@strutvane/auth` is installed
 | `GET /api/_dashboards/sales` | the layout: visible widgets, their periods and data URLs |
 | `GET /api/_dashboards/sales/widgets/revenue?period=7d` | one widget's data |
 
-Errors are RFC 9457 problems with stable codes (`validation_failed` with `period_not_allowed`, `payload_too_large`, `rate_limited`, …). Each dashboard also gets a sidebar entry.
+Errors are RFC 9457 problems with stable codes (`validation_failed` with `period_not_allowed`, `payload_too_large`, `rate_limited`, …).
+
+**No screen yet.** In 0.1 the dashboards are served only as the JSON above. The provider registers a sidebar entry per dashboard with the app's navigation, but framework 0.4's admin manifest does not publish navigation yet, so no entry appears in `@strutvane/ui`, and `<uiPath>/<name>` (`/dashboards/overview`) answers 404. Both arrive with the dashboard screens of RFC-0016 (accepted). Until then, read the endpoints directly or render them in a screen of your own.
 
 ## Settings (`config/dashboards.ts`)
 
