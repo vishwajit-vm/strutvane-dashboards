@@ -19,11 +19,44 @@ node strut add dashboards
 
 `node strut add` installs the npm package and runs its installer in one step. (With framework 0.5 or later, `npm install @strutvane/dashboards` followed by `node strut install:dashboards` does the same; framework 0.4 has only `node strut add`.)
 
-The installer writes `config/dashboards.ts`, `app/dashboards/index.ts` (an example "overview" dashboard on your `User` model), `app/providers/dashboards.provider.ts`, adds `DASHBOARDS_CACHE_TTL` to `.env` and `.env.example`, and registers the provider. Running it twice changes nothing.
+The installer writes `config/dashboards.ts`, `app/dashboards/index.ts`, `app/providers/dashboards.provider.ts`, adds `DASHBOARDS_CACHE_TTL` to `.env` and `.env.example`, and registers the provider. Running it twice changes nothing. It never edits your policies (`app/policies/*`).
 
-A widget shows only what the model's policy lets the user list (see [Who sees what](#who-sees-what)), and the skeleton's `app/policies/user.policy.ts` lets nobody list users, admins included. So the installer adds `viewAny`, `view` and `viewScope` for admins to that file (only when it is still the skeleton's; everyone else keeps seeing only their own record). If you wrote your own `UserPolicy`, it is left alone and the installer says what to add. Then sign in as an admin and open `GET /api/_dashboards/overview`; give other roles the `dashboards.overview` permission and a `UserPolicy` rule if they should see it too.
+`app/dashboards/index.ts` starts with **no dashboard**: a fresh app has no model of its own yet, so the file only holds a commented guide. It compiles and boots as it is, and `GET /api/_dashboards` answers an empty list.
 
-`node strut remove dashboards` undoes everything the installer did: the provider and config registrations, the `.env` keys and the `UserPolicy` rules (while unchanged), and it deletes the files it wrote while they are still as written. Files you changed or added (for example from `make:dashboard`) are kept; the ones that import `@strutvane/dashboards` are named, because they no longer compile once the package is gone, so delete them (or their imports) before `npm run typecheck`.
+**Next step:** create a dashboard on one of your own models:
+
+```bash
+node strut make:dashboard content   # writes app/dashboards/content.ts and lists it in app/dashboards/index.ts
+```
+
+Add its widgets, then grant its permission (`dashboards.content`) to the roles that should see it. A widget shows only what the model's policy lets the user list (see [Who sees what](#who-sees-what)).
+
+**A dashboard on users** needs a decision only you can make. The skeleton's `app/policies/user.policy.ts` lets nobody list users, admins included, so every widget on `User` stays hidden (and its URL answers 404) until you add the rules yourself. For example, to let admins see users (everyone else still sees only their own record):
+
+```ts
+// app/policies/user.policy.ts
+import { type AuthUser, hasAdminRole } from '@strutvane/framework'
+import type { User } from '../models/user.ts'
+
+export default class UserPolicy {
+  viewAny(actor: AuthUser | null): boolean {
+    return hasAdminRole(actor)
+  }
+
+  // view() and viewScope() must agree: widgets that read rows ask view() for each one.
+  view(actor: AuthUser | null, user: User): boolean {
+    return hasAdminRole(actor) || (actor !== null && String(actor.id) === String(user.id))
+  }
+
+  viewScope(actor: AuthUser | null): boolean {
+    return hasAdminRole(actor)
+  }
+}
+```
+
+That rule applies wherever the `UserPolicy` is checked, not only to dashboards: your own `authorize()` / `allows()` calls, and any users API or screen you add (framework 0.4 generates none: `users` is an internal table). The user must also have the `user.viewAny` permission, which the skeleton's `admin` role has.
+
+`node strut remove dashboards` undoes everything the installer did: the provider and config registrations and the `.env` keys, and it deletes the files it wrote while they are still as written (including the ones 0.1.0 wrote). Files you changed or added (for example from `make:dashboard`) are kept; the ones that import `@strutvane/dashboards` are named, because they no longer compile once the package is gone, so delete them (or their imports) before `npm run typecheck`.
 
 ## Declare a dashboard
 
