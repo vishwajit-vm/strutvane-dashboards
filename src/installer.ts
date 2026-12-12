@@ -1,7 +1,8 @@
 /**
- * `@strutvane/dashboards/installer`: what `node strut install:dashboards` runs (declared as
- * `strutvane.installer` in package.json, blueprint §3.3). It installs dashboards completely, in one
- * transaction the framework's devkit previews (`--dry-run --diff`) and commits or rolls back:
+ * `@strutvane/dashboards/installer`: what `node strut add dashboards` runs (and, from framework
+ * 0.5, `node strut install:dashboards`; declared as `strutvane.installer` in package.json,
+ * blueprint §3.3). It installs dashboards completely, in one transaction the framework's devkit
+ * previews (`--dry-run --diff`) and commits or rolls back:
  *
  * 1. `config/dashboards.ts`: the settings (kept if it exists: it is the app's).
  * 2. `config/index.ts`: lists it under the `dashboards` key, so `config('dashboards')` loads it.
@@ -11,11 +12,19 @@
  * 5. `app/providers/dashboards.provider.ts`: the provider with that list (kept if it exists).
  * 6. `bootstrap/providers.ts`: registers that provider (an older app with `strutvane.config.ts`
  *    gets it through the framework's config patcher instead).
+ * 7. `app/policies/user.policy.ts`: with the example on `User`, lets admins list users
+ *    (`./install/user-policy.ts`), because a widget shows only what the model's policy lets the
+ *    actor list, and the skeleton's `UserPolicy` lets nobody list users (acceptance J-03).
  *
  * Nothing here hard-codes another package, install order never changes the result, and running it
  * twice changes nothing the second time. A file that doesn't look like the skeleton's is never
- * guessed at: the installer prints the line to add by hand instead. `uninstall` reverses steps 2,
- * 3 and 6 and keeps the app's own files (1, 4, 5: they may hold the developer's work).
+ * guessed at: the installer prints the line to add by hand instead.
+ *
+ * `uninstall` undoes everything install wrote, so the app still type-checks once the package is
+ * gone (acceptance J-08): it reverses steps 2, 3, 6 and 7, and deletes the files of steps 1, 4
+ * and 5 while they are exactly as installed. A file the developer changed is kept (it may hold
+ * their work); when it still imports `@strutvane/dashboards` the uninstaller names it and says it
+ * will no longer compile.
  *
  * @module
  */
@@ -34,6 +43,12 @@ import {
   removeConfigKey,
   removeProvider,
 } from './install/patch.ts'
+import {
+  mayListUsers,
+  patchUserPolicy,
+  USER_POLICY_PATH,
+  unpatchUserPolicy,
+} from './install/user-policy.ts'
 
 /** Where the installer writes and edits files, relative to the project root. */
 export const INSTALL_PATHS: {
@@ -44,6 +59,7 @@ export const INSTALL_PATHS: {
   readonly providers: string
   readonly legacyConfig: string
   readonly userModel: string
+  readonly userPolicy: string
 } = Object.freeze({
   config: 'config/dashboards.ts',
   configIndex: 'config/index.ts',
@@ -52,6 +68,7 @@ export const INSTALL_PATHS: {
   providers: 'bootstrap/providers.ts',
   legacyConfig: 'strutvane.config.ts',
   userModel: 'app/models/user.ts',
+  userPolicy: USER_POLICY_PATH,
 })
 
 /** The `.env` keys the installer adds. */
@@ -196,7 +213,90 @@ async function unregisterProvider(ctx: DevkitInstallContext): Promise<void> {
 }
 
 /**
- * The installer, loaded by `node strut install:dashboards` / `node strut remove dashboards`.
+ * Step 7: the example dashboard counts users, and a widget shows only what the model's policy lets
+ * the actor list. The skeleton's `UserPolicy` lets nobody list users (admins included), so without
+ * this the example is empty for everyone. Only the skeleton's own policy is edited; any other is
+ * left alone with a note saying what to add.
+ */
+async function letAdminsListUsers(ctx: DevkitInstallContext): Promise<void> {
+  const source = await readIfExists(ctx, INSTALL_PATHS.userPolicy)
+  // No policy file: the framework falls back to admins only, which is what the example needs.
+  if (source === undefined) return
+  const result = patchUserPolicy(source)
+  if (result.kind === 'patched') {
+    await ctx.fs.write(INSTALL_PATHS.userPolicy, result.source, { overwrite: true })
+    ctx.log.info(
+      `${INSTALL_PATHS.userPolicy}: admins may now list and view users (viewAny, view, viewScope), so the example "overview" dashboard shows its user counts to admins. Nobody else gains anything.`,
+    )
+    return
+  }
+  if (result.kind === 'unknown' && !mayListUsers(source))
+    ctx.log.warn(
+      `${INSTALL_PATHS.userPolicy} is not the skeleton's, so it was not changed. The example "overview" dashboard counts users, and shows its widgets only to people that policy lets list users: add viewAny(user) and viewScope(user) (for example, true for admins) to see them.`,
+    )
+}
+
+/** Undo step 7 while the added block is exactly as the installer wrote it. */
+async function restoreUserPolicy(ctx: DevkitInstallContext): Promise<void> {
+  const source = await readIfExists(ctx, INSTALL_PATHS.userPolicy)
+  if (source === undefined) return
+  const restored = unpatchUserPolicy(source)
+  if (restored !== undefined)
+    await ctx.fs.write(INSTALL_PATHS.userPolicy, restored, { overwrite: true })
+}
+
+/** Line endings don't make a file "changed": a Windows checkout may have turned LF into CRLF. */
+const sameText = (a: string, b: string): boolean =>
+  a.replace(/\r\n/g, '\n') === b.replace(/\r\n/g, '\n')
+
+/** Imports of this package, the reason a kept file stops compiling once it is uninstalled. */
+const IMPORTS_DASHBOARDS = /from\s+['"]@strutvane\/dashboards(?:\/[^'"]*)?['"]/
+
+/** Relative `./x.ts` imports of `app/dashboards/index.ts`: the dashboards `make:dashboard` wrote. */
+function listedDashboards(index: string): string[] {
+  const files: string[] = []
+  for (const match of index.matchAll(/from\s+['"]\.\/([\w-]+\.ts)['"]/g))
+    if (match[1] !== undefined) files.push(`app/dashboards/${match[1]}`)
+  return files
+}
+
+/**
+ * Delete the files install wrote while they are exactly as written (steps 1, 4, 5), and name every
+ * kept file that still imports this package: once `node strut remove` uninstalls it, those no
+ * longer compile, and only the developer can say whether their work in them should go.
+ */
+async function removeInstalledFiles(ctx: DevkitInstallContext): Promise<void> {
+  const owned: readonly (readonly [string, readonly string[]])[] = [
+    [INSTALL_PATHS.config, [CONFIG_TEMPLATE]],
+    [INSTALL_PATHS.dashboards, [DASHBOARDS_TEMPLATE, EMPTY_DASHBOARDS_TEMPLATE]],
+    [INSTALL_PATHS.provider, [PROVIDER_TEMPLATE]],
+  ]
+  const kept: string[] = []
+  for (const [path, templates] of owned) {
+    const source = await readIfExists(ctx, path)
+    if (source === undefined) continue
+    if (templates.some((template) => sameText(source, template))) await ctx.fs.remove(path)
+    else kept.push(path)
+  }
+  const index = await readIfExists(ctx, INSTALL_PATHS.dashboards)
+  if (index !== undefined && kept.includes(INSTALL_PATHS.dashboards))
+    for (const path of listedDashboards(index)) if (!kept.includes(path)) kept.push(path)
+  const breaking: string[] = []
+  for (const path of kept) {
+    const source = await readIfExists(ctx, path)
+    if (source !== undefined && IMPORTS_DASHBOARDS.test(source)) breaking.push(path)
+  }
+  const harmless = kept.filter((path) => !breaking.includes(path))
+  if (harmless.length > 0)
+    ctx.log.info(`Kept ${harmless.join(', ')}: you changed it since install.`)
+  if (breaking.length > 0)
+    ctx.log.warn(
+      `Kept ${breaking.join(', ')} because you changed or added them, but they import @strutvane/dashboards, which is being uninstalled: npm run typecheck fails until you delete them (or remove those imports).`,
+    )
+}
+
+/**
+ * The installer, loaded by `node strut add dashboards` / `node strut remove dashboards`.
  *
  * @example
  * await runInstaller(installer, { projectRoot: '/srv/crm', dryRun: true })
@@ -220,6 +320,7 @@ export const installer: DevkitInstaller = defineInstaller({
       INSTALL_PATHS.dashboards,
       hasUser ? DASHBOARDS_TEMPLATE : EMPTY_DASHBOARDS_TEMPLATE,
     )
+    if (hasUser) await letAdminsListUsers(ctx)
     await writeOnce(ctx, INSTALL_PATHS.provider, PROVIDER_TEMPLATE)
     await registerProvider(ctx)
     ctx.log.info(
@@ -235,9 +336,8 @@ export const installer: DevkitInstaller = defineInstaller({
         await ctx.fs.write(INSTALL_PATHS.configIndex, edited, { overwrite: true })
     }
     await ctx.env.remove(ENV_KEYS)
-    ctx.log.info(
-      `${INSTALL_PATHS.config}, ${INSTALL_PATHS.dashboards} and ${INSTALL_PATHS.provider} were kept: delete them if you no longer need them.`,
-    )
+    await restoreUserPolicy(ctx)
+    await removeInstalledFiles(ctx)
   },
 })
 

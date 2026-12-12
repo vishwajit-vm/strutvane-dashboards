@@ -1,5 +1,16 @@
 # NEXT.md: `feat/dashboards-0.1` (`@strutvane/dashboards` 0.1.0)
 
+## `fix/0.1.1` (2026-12-12, agent for the account A coordinator): 0.1.1 patch, not merged
+
+From the acceptance run of 2026-12-12 (`packages/_work/_acceptance/ACCEPTANCE-2026-12-12.md`, J-03, J-05, J-07, J-08, J-12):
+- **J-03 root cause:** the skeleton's `UserPolicy` has only `view` (own record), so `viewAny` on users is refused for everyone, admins included; the dashboards handler applies the class policy like the CRUD API, so both example widgets were hidden (404). Verified live on the acceptance app (and restored it afterwards). **Fix:** `src/install/user-policy.ts`: the installer adds admin-only `viewAny`/`view`/`viewScope` to the skeleton's exact policy text (comments kept, CRLF kept, idempotent, reversible); a developer's own policy is never edited (a warning says what to add). Test: `test/example.test.ts` (generated files imported as written, real SQLite; fails on `main` c5abfb1).
+- **J-08:** `uninstall` deletes the files install wrote while unchanged, restores the policy, and names kept files that import the package. Tests in `test/installer.test.ts`.
+- README: `node strut add dashboards` (`install:dashboards` from framework 0.5); "not published" gone; sidebar entry and `/dashboards/<name>` screen wait for RFC-0016 (J-12).
+- Patch changeset `.changeset/dashboards-example-and-remove.md`. Not versioned.
+- Gate *(agent-reported)*: 199 tests passed, coverage 97.89 / 93.45 / 100 / 99.21 (stmts / branches / funcs / lines), build OK, in each of 3 consecutive `npm run ci` runs (exit 0).
+- Open question for the coordinator: the skeleton could ship admin `viewAny`/`viewScope` in `UserPolicy` itself; then this installer edit finds nothing to change (it only edits the exact old text).
+- Next: coordinator re-runs the gate, versions 0.1.1, merges the PR.
+
 Branch state for the next session (human or AI). Status as of 2026-12-08, written by an agent session: numbers are *(agent-reported)* until the coordinator re-runs the gate.
 
 ## Done
