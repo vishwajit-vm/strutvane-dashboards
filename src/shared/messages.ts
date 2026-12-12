@@ -14,6 +14,10 @@ export type MessageCatalog = Readonly<Record<string, string>>
 
 /** The English catalog. */
 export const DASHBOARDS_MESSAGES_EN: MessageCatalog = Object.freeze({
+  // The sidebar group of the dashboard screens (RFC-0016). Dashboard titles and descriptions are
+  // the app's own text: their keys are `dashboards.dashboard.<name>.title` / `.description`, with
+  // the definition's label as the fallback, so an app translates them in its own catalog.
+  'dashboards.nav.group': 'Dashboards',
   'dashboards.problem.not_found': 'There is no dashboard or widget with this name.',
   'dashboards.problem.forbidden': 'You may not view this dashboard or widget.',
   'dashboards.problem.unauthenticated': 'Sign in to view dashboards.',

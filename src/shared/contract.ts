@@ -24,6 +24,19 @@ export const DEFAULT_BASE_PATH: string = '/api/_dashboards'
 /** The widget kinds of 0.1. */
 export type WidgetKind = 'stat' | 'trend' | 'table'
 
+/**
+ * How a client draws a widget (RFC-0016 §3.6, the `widget-grid` screen of `@strutvane/ui`):
+ * `stat` → `stat`, `trend` → `line` (default) or `bar` (the trend's `chart` option),
+ * `table` → `table`.
+ *
+ * @example
+ * const display: WidgetDisplay = 'bar'
+ */
+export type WidgetDisplay = 'stat' | 'line' | 'bar' | 'table'
+
+/** How a `trend` is drawn: as a line (default) or as bars. */
+export type TrendChart = 'line' | 'bar'
+
 /** The aggregate functions a widget may compute. */
 export type AggregateFn = 'count' | 'sum' | 'avg' | 'min' | 'max'
 
@@ -58,6 +71,11 @@ export interface DashboardList {
 export interface WidgetSummary {
   readonly name: string
   readonly kind: WidgetKind
+  /**
+   * How to draw it (added in 0.2, additive: the wire `version` stays 1). A client that finds no
+   * `display` derives it from `kind` (`trend` → `line`).
+   */
+  readonly display: WidgetDisplay
   readonly label: string
   readonly description: string | null
   /** Grid columns the widget spans (1–12). */
@@ -73,7 +91,16 @@ export interface WidgetSummary {
   readonly href: string
 }
 
-/** A formatting hint for the client. */
+/**
+ * A formatting hint for the client (never applied on the server):
+ * - `number`: the value in the viewer's locale;
+ * - `currency`: an amount in the app's currency, drawn with 2 decimals and **no symbol** (the
+ *   contract carries no currency code; put it in the widget's label, e.g. "Revenue (EUR)");
+ * - `percent`: a **ratio**, `0.25` → 25 % (so a stored percentage such as `25` must be divided by
+ *   100 first, or use `number`).
+ *
+ * This is how `@strutvane/ui`'s `widget-grid` screen draws them.
+ */
 export type ValueFormat = 'number' | 'currency' | 'percent'
 
 /** `GET {base}/{dashboard}`. */

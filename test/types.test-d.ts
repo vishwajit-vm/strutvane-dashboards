@@ -87,4 +87,21 @@ describe('definition types', () => {
       readonly { readonly start: string; readonly value: number | null }[]
     >()
   })
+
+  test('a trend draws as a line or bars; the layout says how (RFC-0016)', () => {
+    const base = {
+      name: 'daily',
+      label: 'Daily',
+      model: Invoice,
+      aggregate: count(),
+      dateField: 'issued_on',
+      interval: 'day',
+      periods: ['7d'],
+    } as const
+    expectTypeOf(trend({ ...base, chart: 'bar' }).display).toEqualTypeOf<
+      'stat' | 'line' | 'bar' | 'table'
+    >()
+    // @ts-expect-error: only line or bar
+    trend({ ...base, chart: 'pie' })
+  })
 })

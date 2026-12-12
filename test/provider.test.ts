@@ -141,7 +141,7 @@ describe('dashboards provider', () => {
     expect(app.warnings).toContain('dashboards.no_permission_provider')
   })
 
-  test('a sidebar entry per dashboard, guarded by its permission; can be turned off', async () => {
+  test('fallback without a screen registry (framework before 0.5): a sidebar entry per dashboard, guarded by its permission; can be turned off', async () => {
     const app = await boot({
       dashboards: [sales],
       config: { uiPath: '/admin/dash', navigationGroup: 'Reports' },

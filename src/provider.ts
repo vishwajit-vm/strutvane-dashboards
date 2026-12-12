@@ -1,6 +1,7 @@
 /**
  * `@strutvane/dashboards/provider`: the provider an app lists in `bootstrap/providers.ts` (the
- * installer adds it). It serves the dashboards endpoints and adds a sidebar entry per dashboard.
+ * installer adds it). It serves the dashboards endpoints and registers an admin screen per
+ * dashboard, which `@strutvane/ui` draws (RFC-0016).
  *
  * It connects to the app only through the framework's public seams (integration map §2), never
  * through another add-on:
@@ -14,7 +15,11 @@
  *   `throttle:api` does not apply to them; the handler rate-limits every endpoint itself;
  * - **hook `http.onRequest`** (3, handler `dashboards.serve`, after `auth.identity`): requests under
  *   the base path are answered here with the resolved actor and tenant; others pass untouched;
- * - **HTTP + manifest** (6): the JSON endpoints, and `app.navigation` entries for the sidebar;
+ * - **container token `ScreenRegistryToken`** (2, framework 0.5): one `widget-grid` screen per
+ *   dashboard (`src/screens.ts`), registered in `boot()` only while the package is enabled. The
+ *   framework serves each one, per actor, in the manifest (mechanism 6), deny by default;
+ * - **HTTP + manifest** (6): the JSON endpoints; and, only on a framework without a screen
+ *   registry, the 0.1 `app.navigation` entries for the sidebar (the fallback);
  * - **`LoggerToken`** and **`CacheManagerToken`** (2) when present.
  *
  * Settings come from `config/dashboards.ts` (key `dashboards`). Dashboards are code (they hold
@@ -26,7 +31,9 @@
  * - **a widget naming an unusable column:** the boot fails with the usable columns
  *   (`DashboardsDefinitionError`) when the schema is registered; otherwise its first request
  *   answers 500 and logs why;
- * - **two dashboards with one name, or a sidebar name another package took:** the boot fails.
+ * - **two dashboards with one name, a screen path another page has (`screen_path_conflict`: move
+ *   `uiPath`), or a dashboard name too long for a screen id:** the boot fails, saying how to fix it;
+ * - **an icon that isn't an icon name:** the screen has no icon, and boot warns once.
  *
  * @module
  */
@@ -39,6 +46,7 @@ import {
 } from '@strutvane/framework/contracts'
 import {
   type Application,
+  defineMessages,
   defineProvider,
   HooksToken,
   LoggerToken,
@@ -47,6 +55,7 @@ import {
   type Token,
   token,
 } from '@strutvane/framework/core'
+import { registerDashboardScreens } from './screens.ts'
 import {
   checkDashboards,
   type Dashboard,
@@ -62,6 +71,7 @@ import {
 import { DEFAULT_MAX_CONCURRENT, DEFAULT_RATE_LIMIT, DEFAULT_TIMEOUT_MS } from './server/limiter.ts'
 import type { DashboardsPolicies } from './server/policy.ts'
 import { DEFAULT_BASE_PATH } from './shared/contract.ts'
+import { DASHBOARDS_MESSAGES_EN } from './shared/messages.ts'
 
 /**
  * The app's dashboards: bind them in a service provider when not passing them to the factory.
@@ -87,11 +97,15 @@ export interface DashboardsConfig {
    * `_` and it must not be (or contain) a reserved prefix such as `/api` or `/auth`.
    */
   readonly path?: string
-  /** Where the UI shows a dashboard; the sidebar links to `<uiPath>/<name>`. Default `/dashboards`. */
+  /**
+   * Where `@strutvane/ui` shows a dashboard: its screen is at `<uiPath>/<name>`. Default
+   * `/dashboards`. Move it when the app has a page there (the boot stops with
+   * `screen_path_conflict`).
+   */
   readonly uiPath?: string
-  /** Add a sidebar entry per dashboard. Default `true`. */
+  /** Show each dashboard screen in the sidebar. Default `true` (`false`: reachable by link only). */
   readonly navigation?: boolean
-  /** Sidebar group. Default `Dashboards`. */
+  /** Sidebar group heading (at most 40 characters are shown). Default `Dashboards`. */
   readonly navigationGroup?: string
   /** Seconds to cache a widget result (per tenant, actor and row filter). Default 60; 0 = off. */
   readonly cacheTtl?: number
@@ -169,7 +183,10 @@ export function createDashboardsProvider(options: DashboardsProviderOptions = {}
         maxConcurrent: cfg.maxConcurrent ?? DEFAULT_MAX_CONCURRENT,
         timeoutMs: cfg.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       })
-      if (cfg.navigation !== false) addNavigation(app, dashboards, cfg)
+      addCatalog(app)
+      // RFC-0016 §4.2: a screen per dashboard; navigation entries only on an older framework.
+      if (!registerDashboardScreens(app, dashboards, cfg, logger) && cfg.navigation !== false)
+        addNavigation(app, dashboards, cfg)
       app.make(HooksToken).on(
         HTTP_HOOKS.request,
         async (payload, control) => {
@@ -247,7 +264,21 @@ function cacheFor(
   return { cache: app.make(CacheManagerToken).store(cfg.cacheStore), cacheTtl: ttl }
 }
 
-/** A sidebar entry per dashboard, when the app has a navigation registry (the full Application). */
+/**
+ * Add the package catalog with `app.addMessages` when the app has it (the v2 Application, which
+ * the framework passes to core providers at run time). Every screen label also carries a
+ * fallback, so an app without it still boots; the catalog is what lets an app translate.
+ */
+function addCatalog(app: object): void {
+  const add: unknown = Reflect.get(app, 'addMessages')
+  if (typeof add === 'function')
+    Reflect.apply(add, app, [defineMessages('en', { ...DASHBOARDS_MESSAGES_EN })])
+}
+
+/**
+ * The 0.1 fallback: a sidebar entry per dashboard, when the app has a navigation registry but no
+ * screen registry (a framework older than 0.5).
+ */
 function addNavigation(app: object, dashboards: readonly Dashboard[], cfg: DashboardsConfig): void {
   const navigation: unknown = Reflect.get(app, 'navigation')
   if (!isNavigation(navigation)) return
@@ -313,7 +344,12 @@ export function readConfig(app: Pick<Application, 'settings'>): DashboardsConfig
   const path = (name: 'path' | 'uiPath'): void => {
     const v = raw[name]
     if (v === undefined) return
-    if (typeof v !== 'string' || !/^\/[A-Za-z0-9/_-]{0,100}$/.test(v) || v.endsWith('/'))
+    if (
+      typeof v !== 'string' ||
+      !/^\/[A-Za-z0-9/_-]{0,100}$/.test(v) ||
+      v.endsWith('/') ||
+      v.includes('//')
+    )
       throw setting(name, 'a path such as /api/_dashboards (letters, digits, /, _ and -)')
     out[name] = v
   }
