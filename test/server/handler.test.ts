@@ -58,6 +58,7 @@ describe('listing and layout', () => {
     expect(widgets[0]).toEqual({
       name: 'revenue',
       kind: 'stat',
+      display: 'stat',
       label: 'Revenue',
       description: null,
       span: 3,
@@ -67,7 +68,8 @@ describe('listing and layout', () => {
       format: 'currency',
       href: '/api/_dashboards/sales/widgets/revenue',
     })
-    expect(widgets[2]).toMatchObject({ kind: 'trend', interval: 'day', span: 6 })
+    expect(widgets[2]).toMatchObject({ kind: 'trend', display: 'line', interval: 'day', span: 6 })
+    expect(widgets[3]).toMatchObject({ kind: 'table', display: 'table' })
     expect(answer.body['version']).toBe(1)
   })
 })

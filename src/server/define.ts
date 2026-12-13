@@ -21,7 +21,9 @@ import type {
   AggregateFn,
   BucketInterval,
   PeriodSpec,
+  TrendChart,
   ValueFormat,
+  WidgetDisplay,
   WidgetKind,
 } from '../shared/contract.ts'
 import {
@@ -152,6 +154,8 @@ export interface TrendDefinition<TModel extends DashboardModel> extends WidgetBa
   readonly interval: BucketInterval
   /** The periods the client may choose; the first is the default. */
   readonly periods: readonly PeriodSpec[]
+  /** Draw it as a line (default) or as bars (the layout's `display`). */
+  readonly chart?: TrendChart
 }
 
 /** The top N groups of one column by the aggregate. */
@@ -167,6 +171,8 @@ export interface TableDefinition<TModel extends DashboardModel> extends WidgetBa
 /** A checked widget, as the engine and the handler use it (model-agnostic). */
 export interface Widget {
   readonly kind: WidgetKind
+  /** How a client draws it (`stat`, `line`, `bar` or `table`). */
+  readonly display: WidgetDisplay
   readonly name: string
   readonly label: string
   readonly description: string | null
@@ -288,7 +294,7 @@ function checkColumnName(where: string, name: string, value: unknown): string {
 
 type WidgetCore = Omit<
   Widget,
-  'dateField' | 'groupBy' | 'interval' | 'periods' | 'compare' | 'limit'
+  'display' | 'dateField' | 'groupBy' | 'interval' | 'periods' | 'compare' | 'limit'
 >
 
 function baseOf<TModel extends DashboardModel>(
@@ -344,6 +350,7 @@ export function stat<TModel extends DashboardModel>(def: StatDefinition<TModel>)
   const periods = dateField === undefined ? [] : checkPeriods(where, def.periods ?? ['30d'])
   return Object.freeze({
     ...base,
+    display: 'stat',
     dateField,
     groupBy: undefined,
     interval: undefined,
@@ -359,12 +366,14 @@ export function stat<TModel extends DashboardModel>(def: StatDefinition<TModel>)
  *
  * @example
  * trend({ name: 'signups', label: 'Sign-ups', model: User, aggregate: count(),
- *   dateField: 'created_at', interval: 'day', periods: ['30d', '90d'] })
+ *   dateField: 'created_at', interval: 'day', periods: ['30d', '90d'], chart: 'bar' })
  */
 export function trend<TModel extends DashboardModel>(def: TrendDefinition<TModel>): Widget {
   const base = baseOf('trend', def)
   const where = `widget "${base.name}"`
   if (!INTERVALS.includes(def.interval)) fail(where, 'interval must be hour, day, week or month.')
+  const chart = def.chart ?? 'line'
+  if (chart !== 'line' && chart !== 'bar') fail(where, "chart must be 'line' or 'bar'.")
   const dateField = checkColumnName(where, 'dateField', def.dateField)
   const periods = checkPeriods(where, def.periods)
   for (const spec of periods) {
@@ -379,6 +388,7 @@ export function trend<TModel extends DashboardModel>(def: TrendDefinition<TModel
   }
   return Object.freeze({
     ...base,
+    display: chart,
     dateField,
     groupBy: undefined,
     interval: def.interval,
@@ -406,6 +416,7 @@ export function table<TModel extends DashboardModel>(def: TableDefinition<TModel
   const periods = dateField === undefined ? [] : checkPeriods(where, def.periods ?? ['30d'])
   return Object.freeze({
     ...base,
+    display: 'table',
     dateField,
     groupBy,
     interval: undefined,

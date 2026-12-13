@@ -8,12 +8,12 @@ Project memory for Claude Code in this repository. Keep it short, accurate and c
 
 ## What this repo is
 
-Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboards declared in code (`defineDashboard` + `stat` / `trend` / `table` widgets), computed on the server through the framework's query builder (tenant scope, soft deletes, the model's class policy and the `viewAny` row filter), served as JSON under `/api/_dashboards` with a sidebar entry each. An **add-on**: depends only on the published `@strutvane/framework` (peer + dev) through its subpaths (`/`, `/core`, `/contracts`, `/database`, `/devkit`, `/console`), never on another add-on (not even `@strutvane/charts`, whose column rule and installer patches are copied on purpose).
+Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboards declared in code (`defineDashboard` + `stat` / `trend` / `table` widgets), computed on the server through the framework's query builder (tenant scope, soft deletes, the model's class policy and the `viewAny` row filter), served as JSON under `/api/_dashboards`, with an admin screen each (RFC-0016, `widget-grid`, drawn by `@strutvane/ui`). An **add-on**: depends only on the published `@strutvane/framework` (peer + dev) through its subpaths (`/`, `/core`, `/contracts`, `/database`, `/devkit`, `/console`), never on another add-on (not even `@strutvane/charts`, whose column rule and installer patches are copied on purpose).
 
 ## Status
 
-- 0.1.0 is on npm. 0.1.1 (acceptance fixes of 2026-12-12: no example on `User`, a complete uninstall, README) is on `fix/0.1.1`. See `NEXT.md`, `RFC.md` and `RELEASE-READINESS.md`.
-- Built against `@strutvane/framework` 0.4.1; peer and `strutvane.compat` are `^0.4.0`.
+- 0.1.1 is on npm (acceptance fixes of 2026-12-12: no example on `User`, a complete uninstall, README). See `NEXT.md`, `RFC.md` and `RELEASE-READINESS.md`.
+- 0.1 was built against `@strutvane/framework` 0.4.1. 0.2 (RFC-0016 screens, `display`, `chart`) is on `feat/admin-screens`: peer and `strutvane.compat` `^0.5.0`, dev dependency and lockfile on the published framework 0.5.0.
 
 ## Code map
 
@@ -30,7 +30,8 @@ Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboard
 | `src/server/policy.ts` | Class-policy access as the CRUD API applies it (viewAny, list scope, readable fields, per-row view) |
 | `src/server/limiter.ts` | Per-actor rate limit (every endpoint), per-request time budget, concurrency, per-actor in-flight cap, coalescing |
 | `src/server/problems.ts` | RFC 9457 problems |
-| `src/provider.ts` | Provider: config, `http.onRequest` (`dashboards.serve`), navigation, `DashboardsToken` |
+| `src/provider.ts` | Provider: config, `http.onRequest` (`dashboards.serve`), screens (navigation only as the pre-0.5 fallback), `DashboardsToken` |
+| `src/screens.ts` | One RFC-0016 `widget-grid` screen per dashboard (catalog-key labels with fallbacks) |
 | `src/installer.ts`, `src/install/patch.ts` | `node strut add dashboards` (`install:dashboards` from framework 0.5) |
 | `src/commands.ts` | `node strut make:dashboard` |
 | `test/` | Real engines (node:sqlite, PGlite), attack-style tests, type-level tests (`*.test-d.ts`) |

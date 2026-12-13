@@ -1,6 +1,6 @@
 {
   "name": "@strutvane/dashboards",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Admin dashboards for Strutvane apps: declared widgets (stat cards with period comparison, trends over time buckets, top-N tables) computed on the server from your models, tenant- and policy-scoped, served as JSON for @strutvane/ui.",
   "keywords": [
     "strutvane",
@@ -74,13 +74,13 @@
     "test:perf": "vitest run --config vitest.perf.config.ts"
   },
   "peerDependencies": {
-    "@strutvane/framework": "^0.4.0"
+    "@strutvane/framework": "^0.5.0"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.7",
     "@changesets/cli": "3.0.3",
     "@electric-sql/pglite": "0.5.16",
-    "@strutvane/framework": "0.4.1",
+    "@strutvane/framework": "0.5.0",
     "@types/node": "24.19.2",
     "@vitest/coverage-v8": "5.1.0",
     "tsdown": "0.23.7",
@@ -105,7 +105,7 @@
       "kpi",
       "widgets"
     ],
-    "compat": "^0.4.0",
+    "compat": "^0.5.0",
     "installer": "./dist/installer.mjs",
     "docs": "https://github.com/vishwajit-vm/strutvane-dashboards#readme",
     "commands": "./dist/commands.mjs"

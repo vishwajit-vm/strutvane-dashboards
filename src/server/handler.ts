@@ -248,6 +248,7 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
   const widgetSummary = (d: Dashboard, w: Widget): WidgetSummary => ({
     name: w.name,
     kind: w.kind,
+    display: w.display,
     label: w.label,
     description: w.description,
     span: w.span,

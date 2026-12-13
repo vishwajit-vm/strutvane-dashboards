@@ -4,8 +4,8 @@
 
 | | |
 |---|---|
-| Package | [`@strutvane/dashboards`](https://www.npmjs.com/package/@strutvane/dashboards) 0.1 |
-| Needs | `@strutvane/framework` ^0.4.0 (peer) |
+| Package | [`@strutvane/dashboards`](https://www.npmjs.com/package/@strutvane/dashboards) (plain 0.x on npm; changes in the [CHANGELOG](CHANGELOG.md)) |
+| Needs | `@strutvane/framework` ^0.5.0 (peer) |
 | Part of | [Strutvane](https://github.com/vishwajit-vm/strutvane), a TypeScript framework and package ecosystem for B2B apps, in the spirit of Laravel |
 | Design | [`RFC.md`](RFC.md) (scope, threat model, framework gaps) |
 | Docs | https://strutvane-docs.vercel.app/ |
@@ -17,7 +17,7 @@
 node strut add dashboards
 ```
 
-`node strut add` installs the npm package and runs its installer in one step. (With framework 0.5 or later, `npm install @strutvane/dashboards` followed by `node strut install:dashboards` does the same; framework 0.4 has only `node strut add`.)
+`node strut add` installs the npm package and runs its installer in one step. On framework 0.5, `npm install @strutvane/dashboards` followed by `node strut install:dashboards` does the same. Dashboards 0.2 needs `@strutvane/framework` `^0.5.0`.
 
 The installer writes `config/dashboards.ts`, `app/dashboards/index.ts`, `app/providers/dashboards.provider.ts`, adds `DASHBOARDS_CACHE_TTL` to `.env` and `.env.example`, and registers the provider. Running it twice changes nothing. It never edits your policies (`app/policies/*`).
 
@@ -80,7 +80,7 @@ export const sales: Dashboard = defineDashboard({
     }),
     trend({
       name: 'per_day', label: 'Invoices per day', model: Invoice, aggregate: count(),
-      dateField: 'issued_on', interval: 'day', periods: ['30d', '90d'],
+      dateField: 'issued_on', interval: 'day', periods: ['30d', '90d'], chart: 'bar',
     }),
     table({
       name: 'by_status', label: 'By status', model: Invoice, aggregate: count(),
@@ -93,6 +93,8 @@ export const sales: Dashboard = defineDashboard({
 - **Widgets:** `stat` (one number; with `dateField` + `periods` it is a rolling window, and `compare: true` adds the previous window and the relative change), `trend` (per `hour`/`day`/`week`/`month`, every bucket included), `table` (the top `limit` groups of `groupBy`).
 - **Aggregates:** `count()`, `sum(col)`, `avg(col)`, `min(col)`, `max(col)`. Sums of integer and decimal columns are exact.
 - **Periods:** `<n><h|d|w|m|y>`, e.g. `24h`, `30d`, `12w`, `6m`, `1y` (UTC; weeks start on Monday). The first listed is the default.
+- **Formats** (`format`, a hint for the screen; the server never rounds): `number` (default), `currency` (2 decimals, **no currency symbol**: the contract carries no currency code, so name it in the label, e.g. "Revenue (EUR)") and `percent` (a **ratio**: `0.25` is shown as 25 %; a column that stores `25` for 25 % should use `number`).
+- **Charts:** a `trend` is drawn as a line, or as bars with `chart: 'bar'`.
 - **Typed:** column names come from your generated model types, so `sum('totl')` does not compile. Columns are checked again at boot: hidden and secret columns, ids and tenant columns can never be used.
 
 ## Who sees what
@@ -120,7 +122,15 @@ Without a PermissionProvider (for example, before `@strutvane/auth` is installed
 
 Errors are RFC 9457 problems with stable codes (`validation_failed` with `period_not_allowed`, `payload_too_large`, `rate_limited`, …).
 
-**No screen yet.** In 0.1 the dashboards are served only as the JSON above. The provider registers a sidebar entry per dashboard with the app's navigation, but framework 0.4's admin manifest does not publish navigation yet, so no entry appears in `@strutvane/ui`, and `<uiPath>/<name>` (`/dashboards/overview`) answers 404. Both arrive with the dashboard screens of RFC-0016 (accepted). Until then, read the endpoints directly or render them in a screen of your own.
+## The screens (`@strutvane/ui`)
+
+Each dashboard is an admin screen that `@strutvane/ui` draws (RFC-0016): a grid of cards at `<uiPath>/<name>` (`/dashboards/sales`), with a period control, in the sidebar group "Dashboards", re-fetched every `cacheTtl` seconds (at least 30; 60 when caching is off) while the page is open. The package ships no UI code: the provider registers one `widget-grid` screen per dashboard in its `boot()` (only while `enabled`), and the framework serves it in the admin manifest.
+
+- **Who sees a screen:** only users your PermissionProvider grants the dashboard's `permission`, in a tenant or not. Guests and users without the grant don't get it in their manifest, and without a PermissionProvider nobody does. Which widgets appear is still decided per user by the layout endpoint (rule 3 above), and every endpoint still checks access itself.
+- **Labels:** a dashboard's title and description are catalog keys with your definition's text as the fallback: `dashboards.dashboard.<name>.title` and `.description`. The sidebar group is `dashboards.nav.group` ("Dashboards"), or `dashboards.nav.configured_group` when you set `navigationGroup`. Define these keys in your app's catalog to translate them; the language follows each request. Titles longer than 80 characters (descriptions 200, the group 40) are cut with "…".
+- **Icons:** `icon` must be a [Tabler](https://tabler.io/icons) name (lowercase letters, digits and `-`); anything else is left out of the sidebar, with a warning at boot.
+- **A page already at `/dashboards/<name>`:** the boot stops with `screen_path_conflict`; move the screens with `uiPath`. A dashboard `name` longer than 53 characters can't be a screen id and stops the boot too.
+- **The layout** now tells the screen how to draw each widget: `display` is `stat`, `line`, `bar` or `table` (additive; the wire `version` stays 1).
 
 ## Settings (`config/dashboards.ts`)
 
@@ -128,8 +138,8 @@ Errors are RFC 9457 problems with stable codes (`validation_failed` with `period
 |---|---|---|
 | `enabled` | `true` | serve the endpoints |
 | `path` | `/api/_dashboards` | URL prefix; its last segment must start with `_`, and it may not be `/api`, `/api/v1`, `/auth` or another reserved prefix, nor overlap `uiPath` |
-| `uiPath` | `/dashboards` | where the sidebar links (`<uiPath>/<name>`) |
-| `navigation` / `navigationGroup` | `true` / `Dashboards` | sidebar entries |
+| `uiPath` | `/dashboards` | where `@strutvane/ui` shows each dashboard (`<uiPath>/<name>`) |
+| `navigation` / `navigationGroup` | `true` / `Dashboards` | show the screens in the sidebar, and under which heading (`false`: reachable by link only) |
 | `cacheTtl` | `60` (`DASHBOARDS_CACHE_TTL`) | seconds a widget result is cached, per tenant, user and row filter; `0` = off |
 | `cacheStore` | app default | framework cache store |
 | `maxRows` | `20000` | most rows one widget may read; above it the widget asks for a shorter period |
@@ -137,9 +147,9 @@ Errors are RFC 9457 problems with stable codes (`validation_failed` with `period
 | `maxConcurrent` | `4` | computations at once in this process |
 | `timeoutMs` | `10000` | time per request, access checks and cache included; a slower one answers 503 |
 
-## Limits of 0.1
+## Limits
 
-The framework's query builder can count but not yet sum or group in SQL, so sums, averages, minimums, maximums, tables and long trends read the matching rows (up to `maxRows`) and aggregate them in the server. Counts are done in SQL, except on a model whose policy's `view` reads the record (then counts read rows too, so they honour it). See `RFC.md` "Framework gaps". `@strutvane/ui` does not have a dashboard screen yet.
+Framework 0.5 can sum, average, take minimums and maximums and group in SQL (`sum`, `avg`, `min`, `max` and grouped `aggregate()`, RFC-0014), but dashboards doesn't use them yet: sums, averages, minimums, maximums, tables and long trends read the matching rows (up to `maxRows`) and aggregate them in the server. Counts are done in SQL, except on a model whose policy's `view` reads the record (then counts read rows too, so they honour it). Moving the engine onto the SQL aggregates is a later change. See `RFC.md` "Framework gaps".
 
 ## Development
 

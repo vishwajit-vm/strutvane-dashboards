@@ -119,9 +119,11 @@ export function problemResponse(
   problem: DashboardsProblem,
   catalog: MessageCatalog = DASHBOARDS_MESSAGES_EN,
 ): Response {
-  const fieldErrors: Record<string, string[]> = {}
+  // A null-prototype object: a field named like an Object.prototype member (`__proto__`,
+  // `toString`) is just a key here, never an inherited property.
+  const fieldErrors: Record<string, string[]> = Object.create(null) as Record<string, string[]>
   for (const item of problem.issues) {
-    const list = fieldErrors[item.field] ?? []
+    const list = Object.hasOwn(fieldErrors, item.field) ? (fieldErrors[item.field] ?? []) : []
     list.push(item.message)
     fieldErrors[item.field] = list
   }

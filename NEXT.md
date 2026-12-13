@@ -1,5 +1,68 @@
 # NEXT.md: `feat/dashboards-0.1` (`@strutvane/dashboards` 0.1.0)
 
+## `feat/admin-screens`: release-prepared as 0.2.0 (2026-12-13, agent for the account A coordinator)
+
+- `origin/main` already contained. Framework 0.5.0 is on npm: `npm install` refreshed the lockfile from the registry
+  (0 `file:` entries; peer `^0.5.0`, dev `0.5.0`, `strutvane.compat` `^0.5.0` were already set).
+- Gate (Windows, Node 24.21): 3x in a row green, 223 passed each (coverage 97.96 / 93.74 / 99.52 / 99.21).
+- `changeset version` → 0.2.0 (minor: admin screens; patch: prototype-named parameters → 422); lockfile root lines 3/9
+  bumped; the CHANGELOG line about a framework without the screen registry dropped (the peer no longer allows one).
+- README (coordinator's audit): package row, install with framework 0.5, the "older framework" note dropped, "Limits"
+  now says framework 0.5 has SQL `sum`/`avg`/`min`/`max`/`aggregate()` and dashboards doesn't use them yet.
+  CLAUDE.md status and the `policy.ts` comment updated. Gate green again after versioning.
+- PR to `main` opened, not merged: the coordinator verifies and merges; the lead approves the staged release.
+- Next (separate change): move the engine onto the framework's SQL aggregates (RFC-0014).
+
+## `feat/admin-screens` (2026-12-13, agent for the account A coordinator): RFC-0016 step 4, not merged
+
+Branch from `origin/main` 8b76683 (0.1.1). **RFC-0016 is accepted** (decision #148). Built and tested against the framework
+tarball `packages/_work/_tarballs/strutvane-framework-0.5.0-pre.tgz` (`npm install --no-save`; it says 0.4.2).
+package.json: peer `^0.5.0`, dev `0.5.0`, `strutvane.compat` `^0.5.0`; **lockfile untouched**, so `npm ci` and GitHub
+CI fail until framework 0.5.0 is on npm (expected). No PR, no merge, no `changeset version`.
+
+### Done (RFC-0016 §4.2)
+- **Screens** `src/screens.ts`: one `widget-grid` screen per dashboard, `audience: 'any'`, `permission` = the
+  dashboard's; id `dashboards.<name>`, path `<uiPath>/<name>`, layout `{path}/<name>`, refresh = `cacheTtl` (≥ 30;
+  60 when caching is off), nav `{ group, icon, order }` unless `navigation: false`.
+- **Labels** are catalog keys with the definition's text as fallback: `dashboards.dashboard.<name>.title` /
+  `.description`; group `dashboards.nav.group` ("Dashboards", in `DASHBOARDS_MESSAGES_EN`) or
+  `dashboards.nav.configured_group` with `navigationGroup` as fallback. Fallbacks clipped to the framework caps
+  (80/200/40, "…"). The provider adds the catalog with `app.addMessages` when the app has it (structural check: the
+  provider is a core `defineProvider`).
+- **Provider** `boot()` (only while `enabled`): registers the screens through `ScreenRegistryToken`; **falls back to
+  the 0.1 `app.navigation` entries only when the token is missing** (older framework).
+- **`display`** on `WidgetSummary` (`stat`/`line`/`bar`/`table`, additive, wire version 1) and `chart: 'line' | 'bar'`
+  on `trend` (default line; anything else is a definition error).
+- **Formats agreed with ui** (ui NEXT.md deviation 4): `currency` = 2 decimals, no symbol; `percent` = a ratio
+  (0.25 → 25 %). Documented on `ValueFormat` and in the README; no data change needed.
+- `path`/`uiPath` with `//` refused at boot (the framework would refuse the endpoint/path anyway).
+- The installer is untouched: it still never edits app policies (0.1.1 rule).
+- Tests: `test/screens.test.ts` (22, real v2 `Application` and its manifest: the RFC entries sorted; per actor: admin,
+  tenant member with/without the grant, member without, guest, no PermissionProvider, a throwing provider; enabled
+  false / no dashboards → no screens and no navigation; `register()` touches nothing; frozen after boot; settings;
+  `//` refused; refresh; per-request locale translation (de); clipping; bad icon dropped + warning; GET route conflict
+  → `screen_path_conflict`, fixed by `uiPath`; name > 53 chars → boot error; `display`/`chart`), the existing
+  fallback test (core `createApp`, no registry → navigation entries), handler layout test (`display`), type test.
+- README "The screens", formats, chart; minor changeset `.changeset/admin-screens.md`.
+
+### Deviations
+1. Every label has a fallback (the app's own text), so the boot never depends on the catalog being registered.
+2. An icon that isn't `^[a-z0-9-]{1,40}$` is left out with a warning (0.1 accepted any text up to 64).
+3. A dashboard name longer than 53 characters stops the boot (screen ids are at most 64) with a fix message.
+4. Refresh follows `cacheTtl` instead of a fixed 60 s.
+
+### Left for the release
+- Framework 0.5.0 on npm → `npm install` (lockfile) → gate 3x → PR → `changeset version` (0.2.0).
+- `security-reviewer` / `strutvane-ecosystem-guardian` were not run on this diff by this agent.
+- The engine can move to framework 0.5 SQL aggregates (RFC-0014) in a later change.
+- e2e with ui `feat/admin-screens` in a real browser.
+
+### Gate
+`npm.cmd run ci` with the tarball installed (after `npm ci` + `npm install --no-save <tarball>`), 3 runs in a row,
+2026-12-13 02:59–03:00 IST, logs `packages/_work/_test-logs/dashboards-screens-1213-gate{1,2,3}.log`, *agent-reported*:
+each exit 0, **12 files, 219 passed**, type errors none, coverage 97.96 / 93.83 / 99.52 / 99.21, build OK. Baseline
+on 0.1.1 with the tarball: 11 files, 196 passed.
+
 ## `fix/0.1.1` (2026-12-12/13, agent for the account A coordinator): 0.1.1 patch, not merged (PR #8)
 
 From the acceptance run of 2026-12-12 (`packages/_work/_acceptance/ACCEPTANCE-2026-12-12.md`, J-03, J-05, J-07, J-08, J-12):
