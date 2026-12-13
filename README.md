@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Package | [`@strutvane/dashboards`](https://www.npmjs.com/package/@strutvane/dashboards) 0.1 |
+| Package | [`@strutvane/dashboards`](https://www.npmjs.com/package/@strutvane/dashboards) (plain 0.x on npm; changes in the [CHANGELOG](CHANGELOG.md)) |
 | Needs | `@strutvane/framework` ^0.5.0 (peer) |
 | Part of | [Strutvane](https://github.com/vishwajit-vm/strutvane), a TypeScript framework and package ecosystem for B2B apps, in the spirit of Laravel |
 | Design | [`RFC.md`](RFC.md) (scope, threat model, framework gaps) |
@@ -17,7 +17,7 @@
 node strut add dashboards
 ```
 
-`node strut add` installs the npm package and runs its installer in one step. (With framework 0.5 or later, `npm install @strutvane/dashboards` followed by `node strut install:dashboards` does the same; framework 0.4 has only `node strut add`.)
+`node strut add` installs the npm package and runs its installer in one step. On framework 0.5, `npm install @strutvane/dashboards` followed by `node strut install:dashboards` does the same. Dashboards 0.2 needs `@strutvane/framework` `^0.5.0`.
 
 The installer writes `config/dashboards.ts`, `app/dashboards/index.ts`, `app/providers/dashboards.provider.ts`, adds `DASHBOARDS_CACHE_TTL` to `.env` and `.env.example`, and registers the provider. Running it twice changes nothing. It never edits your policies (`app/policies/*`).
 
@@ -131,7 +131,6 @@ Each dashboard is an admin screen that `@strutvane/ui` draws (RFC-0016): a grid 
 - **Icons:** `icon` must be a [Tabler](https://tabler.io/icons) name (lowercase letters, digits and `-`); anything else is left out of the sidebar, with a warning at boot.
 - **A page already at `/dashboards/<name>`:** the boot stops with `screen_path_conflict`; move the screens with `uiPath`. A dashboard `name` longer than 53 characters can't be a screen id and stops the boot too.
 - **The layout** now tells the screen how to draw each widget: `display` is `stat`, `line`, `bar` or `table` (additive; the wire `version` stays 1).
-- **Older framework:** without the screen registry (framework before 0.5) the provider adds the 0.1 sidebar entries to `app.navigation` instead.
 
 ## Settings (`config/dashboards.ts`)
 
@@ -148,9 +147,9 @@ Each dashboard is an admin screen that `@strutvane/ui` draws (RFC-0016): a grid 
 | `maxConcurrent` | `4` | computations at once in this process |
 | `timeoutMs` | `10000` | time per request, access checks and cache included; a slower one answers 503 |
 
-## Limits of 0.1
+## Limits
 
-The framework's query builder can count but not yet sum or group in SQL, so sums, averages, minimums, maximums, tables and long trends read the matching rows (up to `maxRows`) and aggregate them in the server. Counts are done in SQL, except on a model whose policy's `view` reads the record (then counts read rows too, so they honour it). See `RFC.md` "Framework gaps". (Framework 0.5 adds SQL aggregates, RFC-0014; moving the engine onto them is a later change.)
+Framework 0.5 can sum, average, take minimums and maximums and group in SQL (`sum`, `avg`, `min`, `max` and grouped `aggregate()`, RFC-0014), but dashboards doesn't use them yet: sums, averages, minimums, maximums, tables and long trends read the matching rows (up to `maxRows`) and aggregate them in the server. Counts are done in SQL, except on a model whose policy's `view` reads the record (then counts read rows too, so they honour it). Moving the engine onto the SQL aggregates is a later change. See `RFC.md` "Framework gaps".
 
 ## Development
 

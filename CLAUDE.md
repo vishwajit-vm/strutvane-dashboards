@@ -12,8 +12,8 @@ Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboard
 
 ## Status
 
-- 0.1.0 is on npm. 0.1.1 (acceptance fixes of 2026-12-12: no example on `User`, a complete uninstall, README) is on `fix/0.1.1`. See `NEXT.md`, `RFC.md` and `RELEASE-READINESS.md`.
-- 0.1 was built against `@strutvane/framework` 0.4.1. 0.2 (RFC-0016 screens, `display`, `chart`) is on `feat/admin-screens`: peer and `strutvane.compat` `^0.5.0`, tested against the framework 0.5.0 tarball; waits for framework 0.5.0 on npm (lockfile).
+- 0.1.1 is on npm (acceptance fixes of 2026-12-12: no example on `User`, a complete uninstall, README). See `NEXT.md`, `RFC.md` and `RELEASE-READINESS.md`.
+- 0.1 was built against `@strutvane/framework` 0.4.1. 0.2 (RFC-0016 screens, `display`, `chart`) is on `feat/admin-screens`: peer and `strutvane.compat` `^0.5.0`, dev dependency and lockfile on the published framework 0.5.0.
 
 ## Code map
 

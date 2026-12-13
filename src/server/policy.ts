@@ -14,8 +14,9 @@
  * resource controller (blueprint §5: "generated policies allow only the admin role until you edit
  * them").
  *
- * Why the list-scope and readable-field rules are re-stated here instead of imported: framework
- * 0.4.1 doesn't export `listScope` / `readableFieldsFor` (RFC "Framework gaps" 9). The rules below
+ * Why the list-scope and readable-field rules are re-stated here instead of imported: the
+ * framework (0.4.1 and 0.5.0) doesn't export `listScope` / `readableFieldsFor` (RFC "Framework
+ * gaps" 9). The rules below
  * follow the framework's semantics and fail closed in the same places: a malformed `viewScope`,
  * a `view` that reads the record with no `viewScope`, or malformed `readableFields` throw, and the
  * handler answers 500 (logged), never "allowed".

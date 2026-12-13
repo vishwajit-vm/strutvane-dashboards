@@ -1,5 +1,18 @@
 # NEXT.md: `feat/dashboards-0.1` (`@strutvane/dashboards` 0.1.0)
 
+## `feat/admin-screens`: release-prepared as 0.2.0 (2026-12-13, agent for the account A coordinator)
+
+- `origin/main` already contained. Framework 0.5.0 is on npm: `npm install` refreshed the lockfile from the registry
+  (0 `file:` entries; peer `^0.5.0`, dev `0.5.0`, `strutvane.compat` `^0.5.0` were already set).
+- Gate (Windows, Node 24.21): 3x in a row green, 223 passed each (coverage 97.96 / 93.74 / 99.52 / 99.21).
+- `changeset version` → 0.2.0 (minor: admin screens; patch: prototype-named parameters → 422); lockfile root lines 3/9
+  bumped; the CHANGELOG line about a framework without the screen registry dropped (the peer no longer allows one).
+- README (coordinator's audit): package row, install with framework 0.5, the "older framework" note dropped, "Limits"
+  now says framework 0.5 has SQL `sum`/`avg`/`min`/`max`/`aggregate()` and dashboards doesn't use them yet.
+  CLAUDE.md status and the `policy.ts` comment updated. Gate green again after versioning.
+- PR to `main` opened, not merged: the coordinator verifies and merges; the lead approves the staged release.
+- Next (separate change): move the engine onto the framework's SQL aggregates (RFC-0014).
+
 ## `feat/admin-screens` (2026-12-13, agent for the account A coordinator): RFC-0016 step 4, not merged
 
 Branch from `origin/main` 8b76683 (0.1.1). **RFC-0016 is accepted** (decision #148). Built and tested against the framework
