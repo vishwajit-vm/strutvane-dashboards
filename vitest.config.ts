@@ -8,6 +8,7 @@ export default mergeConfig(
   sharedConfig,
   defineConfig({
     test: {
+      globalSetup: ['test/support/run-hygiene.ts'],
       include: ['test/**/*.test.ts'],
       fileParallelism: false,
       testTimeout: 30_000,
