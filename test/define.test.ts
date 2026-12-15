@@ -1,9 +1,10 @@
 /** Definition-time and resolution-time checks: every mistake fails loudly, naming the fix. */
 
+import { resolve } from 'node:path'
 import type { Connection } from '@strutvane/framework/database'
-import { ModelBase } from '@strutvane/framework/database'
-import { afterAll, beforeAll, describe, expect, test } from 'vitest'
-import { asModel, widgetColumns } from '../src/server/columns.ts'
+import { ModelBase, registerSchema } from '@strutvane/framework/database'
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
+import { asModel, uniqueColumns, widgetColumns } from '../src/server/columns.ts'
 import {
   avg,
   checkDashboards,
@@ -17,8 +18,9 @@ import {
   sum,
   table,
   trend,
+  widgetSource,
 } from '../src/server/define.ts'
-import { Invoice, openEngine } from './support/fixture.ts'
+import { Invoice, openEngine, Post, snapshot } from './support/fixture.ts'
 
 const base = { name: 'w', label: 'W', model: Invoice, aggregate: count() } as const
 
@@ -186,6 +188,99 @@ describe('resolution against the schema', () => {
     expect(resolveWidget(stat(base)).columns).toEqual([])
   })
 
+  test('a unique column is never a group: one row per record would list every value', () => {
+    const byEmail = table({ ...base, model: Post, groupBy: 'email' })
+    expect(() => resolveWidget(byEmail)).toThrow(DashboardsDefinitionError)
+    expect(() => resolveWidget(byEmail)).toThrow(
+      /widget "w": "email" is unique in posts, so every group would be one record/,
+    )
+    // The same column is fine where uniqueness doesn't matter, and a repeating string groups.
+    expect(resolveWidget(table({ ...base, model: Post, groupBy: 'name' })).groupBy?.name).toBe(
+      'name',
+    )
+    expect(uniqueColumns(asModel(Post))).toEqual(new Set(['email']))
+    expect(uniqueColumns(asModel(Invoice))).toEqual(new Set())
+  })
+
+  test('every widget knows where it was defined (for the boot report)', () => {
+    const here = /^test\/define\.test\.ts:\d+:\d+$/
+    expect(widgetSource(stat(base))).toMatch(here)
+    expect(
+      widgetSource(trend({ ...base, dateField: 'issued_on', interval: 'day', periods: ['7d'] })),
+    ).toMatch(here)
+    expect(widgetSource(table({ ...base, groupBy: 'status' }))).toMatch(here)
+    const limit = Error.stackTraceLimit
+    try {
+      Error.stackTraceLimit = 0
+      expect(widgetSource(stat(base))).toBeUndefined()
+    } finally {
+      Error.stackTraceLimit = limit
+    }
+  })
+
+  test('a double is never a group (near-unique, inexact), as in the framework', () => {
+    expect(() => resolveWidget(table({ ...base, groupBy: 'discount' }))).toThrow(
+      /"discount" is a double \(floating point\)/,
+    )
+    // Still fine to aggregate.
+    expect(resolveWidget(stat({ ...base, aggregate: sum('discount') })).field?.kind).toBe('double')
+    expect(resolveWidget(table({ ...base, groupBy: 'quantity' })).groupBy?.kind).toBe('integer')
+    expect(resolveWidget(table({ ...base, groupBy: 'total' })).groupBy?.kind).toBe('decimal')
+  })
+
+  test('a stack the runtime shapes differently never stops a widget from being defined', () => {
+    const original = Error.prepareStackTrace
+    try {
+      Error.prepareStackTrace = (_error, frames) => frames
+      const widget = stat(base)
+      expect(widget.name).toBe('w')
+      expect(widgetSource(widget)).toBeUndefined()
+    } finally {
+      Error.prepareStackTrace = original
+    }
+  })
+
+  test('a file outside the app is shown by its last two path parts only', () => {
+    const cwd = vi
+      .spyOn(process, 'cwd')
+      .mockReturnValue(resolve(import.meta.dirname, '..', '..', 'elsewhere'))
+    try {
+      expect(widgetSource(stat(base))).toMatch(/^…\/test\/define\.test\.ts:\d+:\d+$/)
+    } finally {
+      cwd.mockRestore()
+    }
+  })
+
+  test('a new schema re-checks a resolved widget (a column that became hidden is refused)', () => {
+    const w = stat({ ...base, aggregate: sum('total') })
+    expect(resolveWidget(w).field?.name).toBe('total')
+    const invoices = snapshot.tables['invoices']
+    if (invoices === undefined) throw new Error('fixture changed')
+    try {
+      registerSchema({
+        ...snapshot,
+        tables: {
+          ...snapshot.tables,
+          invoices: {
+            ...invoices,
+            columns: invoices.columns.map((c) => (c.name === 'total' ? { ...c, secret: true } : c)),
+          },
+        },
+      })
+      expect(() => resolveWidget(w)).toThrow(DashboardsDefinitionError)
+    } finally {
+      registerSchema(snapshot)
+    }
+    expect(resolveWidget(w).field?.name).toBe('total')
+  })
+
+  test('a non-model is refused where the widget is defined, even with a resource', () => {
+    const fake = { name: 'Fake', prototype: {}, table: 'invoices' }
+    expect(() => stat({ ...base, model: fake, resource: 'invoice' })).toThrow(
+      /is not a Strutvane model/,
+    )
+  })
+
   test('a wrong column names the usable ones', () => {
     const notNumeric = stat({ ...base, aggregate: sum('status') })
     expect(() => resolveWidget(notNumeric)).toThrow(
@@ -195,9 +290,20 @@ describe('resolution against the schema', () => {
       /not a date or timestamp column/,
     )
     expect(() => resolveWidget(table({ ...base, groupBy: 'api_token' }))).toThrow(
-      /Hidden and secret columns are never usable/,
+      /Hidden, secret, id, tenant and long-text columns are never usable/,
     )
     expect(() => resolveWidget(table({ ...base, groupBy: 'notes' }))).toThrow(
+      DashboardsDefinitionError,
+    )
+    // Long text says why; a hidden long-text column is never named as such (not even that it is text).
+    expect(() => resolveWidget(table({ ...base, groupBy: 'notes' }))).toThrow(
+      /"notes" is long text, which can't be summed, bucketed or grouped/,
+    )
+    expect(() => resolveWidget(stat({ ...base, aggregate: sum('notes') }))).toThrow(/long text/)
+    expect(() => resolveWidget(table({ ...base, groupBy: 'internal_note' }))).not.toThrow(
+      /long text/,
+    )
+    expect(() => resolveWidget(table({ ...base, groupBy: 'internal_note' }))).toThrow(
       DashboardsDefinitionError,
     )
   })

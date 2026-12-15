@@ -1,5 +1,36 @@
 # NEXT.md: `feat/dashboards-0.1` (`@strutvane/dashboards` 0.1.0)
 
+## `fix/0.2.1-widget-isolation` (2026-12-15, agent for the account A coordinator): patch 0.2.1
+
+The lead's report: one invalid widget crashed the app at boot; a lazily failing widget took the
+whole layout down (500); `table` accepted unique columns (`groupBy: 'email'` = a PII listing).
+
+- **Done:**
+  - invalid widget (schema-dependent) switched off at boot: absent from the layout, 404 like a
+    missing widget, `dashboards.widget_invalid` logged once with `definedAt` (captured stack in
+    `stat`/`trend`/`table`), framed stderr report in `APP_ENV=local` (`src/server/report.ts`, in
+    `strutvane.allowConsole`); duplicate dashboard names both switched off (provider and handler);
+  - handler isolation: lazy definition error → 404 + logged once; other per-widget failure →
+    omitted from the layout (logged, at most once a minute per widget and error), data 500;
+  - `groupBy` refuses unique columns (framework metadata, single-column unique index, per tenant)
+    and doubles; long text refused with its reason (never for hidden/secret columns);
+  - column parity with the framework: metadata-hidden columns dropped, wider secret-name regex,
+    internal tables refused except `users` (decision to confirm, see the PR);
+  - resolved widgets re-checked when the schema is registered again;
+  - shape mistakes still throw at definition (like charts);
+  - `make:dashboard` stub: commented examples on a Post model (stats on created_at/updated_at,
+    trends per day/week, table by name) that compile and answer when uncommented
+    (`test/content-stub.test.ts`); index guide adds the table (0.2.0's guide still removed on
+    uninstall);
+  - tests: `test/server/{isolation,posts,hardening}.test.ts`, provider and v2-Application boot
+    tests, `test/integration/posts.test.ts` (MySQL 8.4 + PostgreSQL 18, `npm run test:integration`);
+  - README ("Which columns a widget may use", "When a widget is wrong"), changeset (patch).
+- **Not done / known limits:** a composite unique index such as `(email, deleted_at)` is not
+  detected (the framework's public metadata reports single-column uniqueness only); dashboards
+  has no privacy floor like charts' `minGroupSize` (string groups name every value the actor may
+  read); a lazily failing widget's data answers 500 (not 404) as before.
+- **How to verify:** `npm ci`, `npm run ci`, `npm run test:integration` (Docker).
+
 ## `feat/admin-screens`: release-prepared as 0.2.0 (2026-12-13, agent for the account A coordinator)
 
 - `origin/main` already contained. Framework 0.5.0 is on npm: `npm install` refreshed the lockfile from the registry

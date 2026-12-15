@@ -1,6 +1,6 @@
 {
   "name": "@strutvane/dashboards",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Admin dashboards for Strutvane apps: declared widgets (stat cards with period comparison, trends over time buckets, top-N tables) computed on the server from your models, tenant- and policy-scoped, served as JSON for @strutvane/ui.",
   "keywords": [
     "strutvane",
@@ -66,6 +66,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "build": "tsdown",
     "ci": "biome check . && tsc --noEmit && vitest run --coverage && tsdown",
     "changeset": "changeset",
@@ -82,7 +83,10 @@
     "@electric-sql/pglite": "0.5.16",
     "@strutvane/framework": "0.5.0",
     "@types/node": "24.19.2",
+    "@types/pg": "8.23.1",
     "@vitest/coverage-v8": "5.1.0",
+    "mysql2": "3.24.6",
+    "pg": "8.23.1",
     "tsdown": "0.23.7",
     "typescript": "6.0.3",
     "vitest": "5.1.0"
@@ -108,7 +112,10 @@
     "compat": "^0.5.0",
     "installer": "./dist/installer.mjs",
     "docs": "https://github.com/vishwajit-vm/strutvane-dashboards#readme",
-    "commands": "./dist/commands.mjs"
+    "commands": "./dist/commands.mjs",
+    "allowConsole": [
+      "src/server/report.ts"
+    ]
   },
   "allowScripts": {
     "esbuild@0.18.20": true,

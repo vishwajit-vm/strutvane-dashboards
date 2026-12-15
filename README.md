@@ -95,7 +95,30 @@ export const sales: Dashboard = defineDashboard({
 - **Periods:** `<n><h|d|w|m|y>`, e.g. `24h`, `30d`, `12w`, `6m`, `1y` (UTC; weeks start on Monday). The first listed is the default.
 - **Formats** (`format`, a hint for the screen; the server never rounds): `number` (default), `currency` (2 decimals, **no currency symbol**: the contract carries no currency code, so name it in the label, e.g. "Revenue (EUR)") and `percent` (a **ratio**: `0.25` is shown as 25 %; a column that stores `25` for 25 % should use `number`).
 - **Charts:** a `trend` is drawn as a line, or as bars with `chart: 'bar'`.
-- **Typed:** column names come from your generated model types, so `sum('totl')` does not compile. Columns are checked again at boot: hidden and secret columns, ids and tenant columns can never be used.
+- **Typed:** column names come from your generated model types, so `sum('totl')` does not compile. Columns are checked again at boot (see below).
+
+### Which columns a widget may use
+
+| Role | Columns |
+|---|---|
+| `sum`/`avg`/`min`/`max` | integer, bigInteger, decimal, double |
+| `dateField` (periods, trend buckets) | date, timestamp |
+| `groupBy` (tables) | enum, boolean, foreign id, integer, decimal, short string (varchar) whose values **repeat**: a status, a category, an author's name (not a double: its values rarely repeat) |
+
+Never usable, in any role: ids, the tenant column, `deleted_at`, long text (`text`), and every column the framework keeps out of API output (`.hidden()`, `.secret()`, the model's `hidden`, and names it treats as secrets such as `password`, `*_token`, `api_key`, `access_key`, `recovery_codes`), plus a broader list of secret-like names (`passcode`, `*_digest`, `*_signing_key`, …). Internal tables (framework and identity bookkeeping such as sessions, tokens, roles and teams) can't be read at all, with one exception: `users`, whose access is your own `UserPolicy` (see "A dashboard on users"). `users` has no tenant column, so in an app with tenancy its widgets answer 403 inside a tenant request (no number is ever counted across tenants).
+
+A `table` refuses a **unique** `groupBy` (a column with a unique index, alone or with the tenant column, such as `email`): every group would be one record, so the "table" would list every value (every e-mail address) instead of summarising. Group by a column whose values repeat, or show the records in a list screen.
+
+Grouped values are stored text: they are returned as `{ key, value }` rows and kept apart exactly as stored (`Ada`, `ada` and `Adá` are three groups on every database, even where the collation compares them as equal); a value such as `__proto__` is an ordinary group.
+
+### When a widget is wrong
+
+A widget is checked twice:
+
+- **Its shape, where `stat`/`trend`/`table`/`defineDashboard` run** (a bad name, `limit: 500`, an unknown interval, two widgets with one name): it throws a `DashboardsDefinitionError` at import, like a type error, so you see it on the first run or test.
+- **Its columns, against the database schema, at boot.** Columns change with migrations, so a widget that no longer fits its model (a dropped or renamed column, a text column, a unique `groupBy`) **never stops the app from booting**. That widget alone is switched off: it is left out of the layout and answers 404 like a widget that doesn't exist, while the app, the dashboard and every other widget keep working. Two dashboards with the same name are both switched off.
+- **The report:** `dashboards.widget_invalid` (or `dashboards.dashboard_invalid`) at error level in your logs, with the problem and the file and line the widget was defined at. With `APP_ENV=local` it is also printed to the terminal in a frame, with how to fix it. Fix the widget and restart.
+- **At request time**, a widget that can't be checked or authorized (its table isn't migrated yet, its model's policy throws) is left out of the layout with a logged `dashboards.widget_failed`, and its data answers 500. The layout and the other widgets still answer.
 
 ## Who sees what
 

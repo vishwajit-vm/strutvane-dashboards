@@ -221,7 +221,7 @@ describe('cache', () => {
 })
 
 describe('failures', () => {
-  test('a widget whose column is unusable answers 500 and logs it', async () => {
+  test('a widget whose column is unusable is switched off: 404 like a missing widget, logged once', async () => {
     const errors: string[] = []
     const broken = defineDashboard({
       name: 'broken',
@@ -238,9 +238,10 @@ describe('failures', () => {
       logger: quietLogger([], errors),
     })
     const answer = await call(handler, '/broken/widgets/bad')
-    expect(answer.status).toBe(500)
-    expect(answer.body['detail']).toBe('The widget could not be computed. The error was logged.')
-    expect(errors).toEqual(['dashboards.widget_failed'])
+    expect(answer.status).toBe(404)
+    expect(answer.body).toEqual((await call(handler, '/broken/widgets/missing')).body)
+    expect((await call(handler, '/broken')).body['widgets']).toEqual([])
+    expect(errors).toEqual(['dashboards.widget_invalid'])
   })
 
   test('the clock defaults to now', async () => {

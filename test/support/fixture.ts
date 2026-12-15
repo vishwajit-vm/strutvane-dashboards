@@ -3,6 +3,9 @@
  * PGlite, in process), reached only through the framework's ORM, exactly as an app would. It has
  * every column kind dashboards care about, plus columns they must never touch (`api_token`, secret
  * by name; `internal_note`, hidden by the model; `tenant_id`; `id`; `deleted_at`).
+ *
+ * `posts` is the project lead's table from the 0.2.0 report: a `name` string, a `content` text, a
+ * unique `email` string and timestamps (tenant-scoped, as the app's migrations make tables).
  */
 import { PGlite } from '@electric-sql/pglite'
 import type { Policy } from '@strutvane/framework'
@@ -26,11 +29,68 @@ import {
   sqliteDriver,
   useConnection,
 } from '@strutvane/framework/database'
+import { vi } from 'vitest'
 import type { DashboardsPolicies } from '../../src/server/policy.ts'
 import './tables.ts'
 
 export const TENANT_A = '0193a0b2-0000-7000-8000-00000000000a'
 export const TENANT_B = '0193a0b2-0000-7000-8000-00000000000b'
+
+/**
+ * The framework's sensitive column names and `x_<suffix>` for each sensitive suffix
+ * (`isSensitiveColumn` in @strutvane/framework 0.5.0, read 2026-12-15), plus names only
+ * dashboards' own layer catches. A parity test checks none of them is ever usable or named.
+ */
+export const FRAMEWORK_SENSITIVE_NAMES = [
+  'password',
+  'password_hash',
+  'passwd',
+  'passcode',
+  'pin_hash',
+  'token',
+  'secret',
+  'salt',
+  'api_key',
+  'apikey',
+  'private_key',
+  'secret_key',
+  'access_key',
+  'signing_key',
+  'encryption_key',
+  'recovery_codes',
+  'otp',
+  'remember_token',
+  'two_factor_secret',
+  'two_factor_recovery_codes',
+] as const
+export const FRAMEWORK_SENSITIVE_SUFFIXES = [
+  'password',
+  'password_hash',
+  'passwd',
+  'token',
+  'secret',
+  'api_key',
+  'apikey',
+  'private_key',
+  'secret_key',
+  'access_key',
+  'signing_key',
+  'encryption_key',
+  'recovery_codes',
+] as const
+export const DASHBOARDS_ONLY_SECRETS = [
+  'aws_access_key',
+  'webhook_signing_key',
+  'door_passcode',
+  'token_digest',
+  'digest',
+] as const
+/** Every secret name of the parity test. */
+export const SECRET_NAMES: readonly string[] = [
+  ...FRAMEWORK_SENSITIVE_NAMES,
+  ...FRAMEWORK_SENSITIVE_SUFFIXES.map((suffix) => `x_${suffix}`),
+  ...DASHBOARDS_ONLY_SECRETS,
+]
 
 /** A fixed clock: Wednesday 2026-11-18, noon UTC. */
 export const NOW: Date = new Date('2026-11-18T12:00:00.000Z')
@@ -68,6 +128,56 @@ export const snapshot: SchemaSnapshot = {
       ],
       indexes: [],
     },
+    posts: {
+      name: 'posts',
+      columns: [
+        { name: 'id', kind: 'id', nullable: false },
+        { name: 'tenant_id', kind: 'uuid', nullable: false, tenant: true },
+        { name: 'name', kind: 'string', nullable: true, length: 255 },
+        { name: 'content', kind: 'text', nullable: true },
+        { name: 'email', kind: 'string', nullable: false, length: 255 },
+        { name: 'created_at', kind: 'timestamp', nullable: true },
+        { name: 'updated_at', kind: 'timestamp', nullable: true },
+      ],
+      indexes: [{ name: 'posts_email_unique', columns: ['email'], unique: true }],
+    },
+    // Only in the snapshot (never queried): every secret name, as varchar, integer and timestamp.
+    vault: {
+      name: 'vault',
+      columns: [
+        { name: 'id', kind: 'id', nullable: false },
+        { name: 'tenant_id', kind: 'uuid', nullable: false, tenant: true },
+        { name: 'label', kind: 'string', nullable: true, length: 80 },
+        ...SECRET_NAMES.flatMap((name) => [
+          { name, kind: 'string' as const, nullable: true, length: 80 },
+          { name: `${name}_n`, kind: 'integer' as const, nullable: true },
+          { name: `${name}_on`, kind: 'timestamp' as const, nullable: true },
+        ]),
+      ],
+      indexes: [],
+    },
+    // Only in the snapshot: an identity table the framework treats as internal by name alone.
+    sessions: {
+      name: 'sessions',
+      columns: [
+        { name: 'id', kind: 'id', nullable: false },
+        { name: 'ip_address', kind: 'string', nullable: true, length: 45 },
+        { name: 'last_activity', kind: 'timestamp', nullable: true },
+      ],
+      indexes: [],
+    },
+    // Only in the snapshot: framework bookkeeping, flagged internal.
+    audit_trail: {
+      name: 'audit_trail',
+      internal: true,
+      columns: [
+        { name: 'id', kind: 'id', nullable: false },
+        { name: 'ip_address', kind: 'string', nullable: true, length: 45 },
+        { name: 'action', kind: 'string', nullable: false, length: 40 },
+        { name: 'created_at', kind: 'timestamp', nullable: true },
+      ],
+      indexes: [],
+    },
   },
 }
 
@@ -82,6 +192,35 @@ const InvoiceModel: ModelClass<'invoices', typeof invoiceOptions> = Model(
   invoiceOptions,
 )
 export class Invoice extends InvoiceModel {}
+
+/** Posts: the lead's table (a `name` string, a `content` text, a unique `email`). */
+const postOptions = {} as const
+const PostModel: ModelClass<'posts', typeof postOptions> = Model('posts', postOptions)
+export class Post extends PostModel {}
+
+/** Every secret name the framework (and dashboards) knows, in one table; only label is usable. */
+const vaultOptions = {} as const
+const VaultModel: ModelClass<'invoices', typeof vaultOptions> = Model(
+  'vault' as 'invoices',
+  vaultOptions,
+)
+export class Vault extends VaultModel {}
+
+/** Framework bookkeeping (`internal: true`): never readable by a widget. */
+const auditOptions = {} as const
+const AuditModel: ModelClass<'invoices', typeof auditOptions> = Model(
+  'audit_trail' as 'invoices',
+  auditOptions,
+)
+export class AuditTrail extends AuditModel {}
+
+/** A session table, internal by its name (identity bookkeeping). */
+const sessionOptions = {} as const
+const SessionModel: ModelClass<'invoices', typeof sessionOptions> = Model(
+  'sessions' as 'invoices',
+  sessionOptions,
+)
+export class Session extends SessionModel {}
 
 /** The in-process engines every data test runs on. */
 export const ENGINES = ['sqlite', 'pglite'] as const
@@ -145,8 +284,118 @@ export async function openEngine(engine: EngineName): Promise<Connection> {
       )`)
     }
   })
+  await runWithoutTenant('test fixture: create the posts table', () =>
+    createPosts(connection, engine === 'sqlite' ? 'sqlite' : 'postgres'),
+  )
   useConnection(connection)
   return connection
+}
+
+/** The SQL dialects the `posts` table is created on (in process and on real servers). */
+export type PostsDialect = 'sqlite' | 'postgres' | 'mysql'
+
+/**
+ * Point the ORM at a server `connection` (MySQL or PostgreSQL) and create only the `posts` table
+ * there: what the integration suite needs.
+ *
+ * @example
+ * await openPostsOn(new Connection(await connectMysqlFamily({ uri })), 'mysql')
+ */
+export async function openPostsOn(connection: Connection, dialect: PostsDialect): Promise<void> {
+  registerSchema(snapshot)
+  configureOrm({ tenancy: { column: 'tenant_id' }, onUnsafeTenancy: () => undefined })
+  await runWithoutTenant('test fixture: create the posts table', () =>
+    createPosts(connection, dialect),
+  )
+  useConnection(connection)
+}
+
+/**
+ * Create the `posts` table on `dialect`, as its migration would.
+ *
+ * @example
+ * await createPosts(connection, 'mysql')
+ */
+export async function createPosts(connection: Connection, dialect: PostsDialect): Promise<void> {
+  if (dialect === 'sqlite') {
+    await connection.run(sql`CREATE TABLE "posts" (
+      "id" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+      "tenant_id" CHAR(36) NOT NULL,
+      "name" VARCHAR(255) NULL,
+      "content" TEXT NULL,
+      "email" VARCHAR(255) NOT NULL,
+      "created_at" TEXT NULL,
+      "updated_at" TEXT NULL
+    )`)
+    await connection.run(sql`CREATE UNIQUE INDEX "posts_email_unique" ON "posts" ("email")`)
+  } else if (dialect === 'postgres') {
+    await connection.run(sql`CREATE TABLE "posts" (
+      "id" BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+      "tenant_id" UUID NOT NULL,
+      "name" VARCHAR(255) NULL,
+      "content" TEXT NULL,
+      "email" VARCHAR(255) NOT NULL,
+      "created_at" TIMESTAMP(3) WITH TIME ZONE NULL,
+      "updated_at" TIMESTAMP(3) WITH TIME ZONE NULL,
+      CONSTRAINT "posts_email_unique" UNIQUE ("email")
+    )`)
+  } else {
+    await connection.run(sql`CREATE TABLE \`posts\` (
+      \`id\` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      \`tenant_id\` CHAR(36) NOT NULL,
+      \`name\` VARCHAR(255) NULL,
+      \`content\` TEXT NULL,
+      \`email\` VARCHAR(255) NOT NULL,
+      \`created_at\` DATETIME(3) NULL,
+      \`updated_at\` DATETIME(3) NULL,
+      UNIQUE KEY \`posts_email_unique\` (\`email\`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`)
+  }
+}
+
+/** A post to seed; `email` defaults to a unique value. */
+export interface PostSeed {
+  readonly name?: string | null
+  readonly content?: string | null
+  readonly email?: string
+  /** When it was written (the clock is set to it: timestamps are the framework's to manage). */
+  readonly created_at: Date
+  /** When it was last edited, if later. */
+  readonly updated_at?: Date
+}
+
+let postSerial = 0
+
+/**
+ * Create posts, each at its own `created_at` (and edited at its `updated_at`): the clock is faked
+ * around each write, because the framework manages timestamps and refuses them as input. The
+ * posts belong to `tenantId`.
+ *
+ * @example
+ * await seedPosts(TENANT_A, [{ name: 'Ada', created_at: NOW }])
+ */
+export async function seedPosts(tenantId: string, rows: readonly PostSeed[]): Promise<void> {
+  await runWithTenant(tenantId, () => seedPostRows(rows))
+}
+
+async function seedPostRows(rows: readonly PostSeed[]): Promise<void> {
+  try {
+    for (const row of rows) {
+      postSerial += 1
+      vi.useFakeTimers({ toFake: ['Date'], now: row.created_at })
+      const post = await Post.forceCreate({
+        email: row.email ?? `author-${postSerial}@example.test`,
+        name: row.name ?? null,
+        content: row.content ?? null,
+      })
+      if (row.updated_at !== undefined) {
+        vi.setSystemTime(row.updated_at)
+        await post.forceFill({ content: `${row.content ?? ''} (edited)` }).save()
+      }
+    }
+  } finally {
+    vi.useRealTimers()
+  }
 }
 
 /**
@@ -158,6 +407,7 @@ export async function openEngine(engine: EngineName): Promise<Connection> {
 export async function clearTables(connection: Connection): Promise<void> {
   await runWithoutTenant('test fixture: empty the table', async () => {
     await connection.run(sql`DELETE FROM "invoices"`)
+    await connection.run(sql`DELETE FROM "posts"`)
   })
 }
 

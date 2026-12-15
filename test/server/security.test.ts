@@ -280,11 +280,15 @@ describe('authorization', () => {
       ],
     })
     const handler = createDashboardsHandler({ dashboards: [leaky], permissions: permissions() })
+    // Switched off: answered exactly like a widget that doesn't exist, revealing nothing.
+    const missing = await call(handler, '/leaky/widgets/nope')
     for (const widget of ['tokens', 'notes', 'tenants', 'ids']) {
       const answer = await call(handler, `/leaky/widgets/${widget}`)
-      expect(answer.status, widget).toBe(500)
+      expect(answer.status, widget).toBe(404)
+      expect(answer.body, widget).toEqual(missing.body)
       expect(JSON.stringify(answer.body)).not.toContain('api_token')
     }
+    expect((await call(handler, '/leaky')).body['widgets']).toEqual([])
   })
 })
 

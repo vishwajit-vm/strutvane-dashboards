@@ -112,7 +112,9 @@ export function identifierFor(name: string): string {
 }
 
 /**
- * The starter file for a dashboard.
+ * The starter file for a dashboard: no widget yet, and a commented example of each kind on a
+ * `Post` model with timestamps and a `name` column (the shape most first tables have). The
+ * example lines compile and answer as written once uncommented (`test/content-stub.test.ts`).
  *
  * @example
  * dashboardTemplate('sales')
@@ -125,17 +127,34 @@ export function dashboardTemplate(name: string): string {
   return `// The "${label}" dashboard. Widgets: stat (one number, optionally vs the previous period),
 // trend (per hour/day/week/month) and table (top N groups). Every widget reads through your model,
 // so the tenant scope, the model's policy and the <model>.viewAny row filter apply.
+//
+// Columns are checked against your schema when the app starts. A widget that doesn't fit (a
+// missing column, long text, a table grouped by a unique column such as email) is switched off
+// and logged with this file and line (also printed in the terminal with APP_ENV=local); the app
+// and the other widgets keep working.
+//
 // Add count, sum, stat, trend or table to this import as you add widgets.
 import { type Dashboard, defineDashboard } from '@strutvane/dashboards/server'
-// import { Invoice } from '../models/invoice.ts'
+// import { Post } from '../models/post.ts'
 
 export const ${identifierFor(name)}: Dashboard = defineDashboard({
   name: '${name}',
   label: '${label}',
   permission: 'dashboards.${name}',
   widgets: [
-    // stat({ name: 'invoices', label: 'Invoices', model: Invoice, aggregate: count(),
+    // Examples for a Post model with timestamps and a name column:
+    // stat({ name: 'new_posts', label: 'New posts', model: Post, aggregate: count(),
     //   dateField: 'created_at', periods: ['30d', '7d'], compare: true }),
+    // stat({ name: 'updated_posts', label: 'Updated posts', model: Post, aggregate: count(),
+    //   dateField: 'updated_at', periods: ['7d'] }),
+    // trend({ name: 'per_day', label: 'Posts per day', model: Post, aggregate: count(),
+    //   dateField: 'created_at', interval: 'day', periods: ['30d'] }),
+    // trend({ name: 'per_week', label: 'Posts per week', model: Post, aggregate: count(),
+    //   dateField: 'created_at', interval: 'week', periods: ['12w'], chart: 'bar' }),
+    // Group a table by a column whose values repeat (a status, a category, a name), never by a
+    // unique column (email) or long text (content):
+    // table({ name: 'by_name', label: 'Posts by name', model: Post, aggregate: count(),
+    //   groupBy: 'name', limit: 10 }),
   ],
 })
 

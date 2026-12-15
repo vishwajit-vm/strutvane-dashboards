@@ -36,6 +36,43 @@ import cache from './cache.ts'
 export default { app, cache } satisfies ConfigFiles
 `
 
+/** The `app/dashboards/index.ts` 0.1.1 to 0.2.0 wrote (main a9eb5f9). */
+const INDEX_0_2_0 = `// Your dashboards (@strutvane/dashboards), served as JSON under /api/_dashboards.
+//
+// Add one on one of your own models:
+//   node strut make:dashboard content
+// writes app/dashboards/content.ts and lists it below. By hand, for a Post model, it looks like:
+//
+//   import { count, type Dashboard, defineDashboard, stat, trend } from '@strutvane/dashboards/server'
+//   import { Post } from '../models/post.ts'
+//
+//   const content: Dashboard = defineDashboard({
+//     name: 'content',
+//     label: 'Content',
+//     permission: 'dashboards.content', // grant it to the roles that should see the dashboard
+//     widgets: [
+//       stat({ name: 'posts', label: 'Posts', model: Post, aggregate: count(),
+//         dateField: 'created_at', periods: ['30d', '7d'], compare: true }),
+//       trend({ name: 'per_day', label: 'Posts per day', model: Post, aggregate: count(),
+//         dateField: 'created_at', interval: 'day', periods: ['30d'] }),
+//     ],
+//   })
+//
+// and then [content] in the list below.
+//
+// Who sees a widget: whoever the model's own policy lets list its rows (viewAny, and its
+// viewScope limits the numbers), and who has the <model>.viewAny permission.
+//
+// Users: app/policies/user.policy.ts lets nobody list users, admins included, so a dashboard on
+// User stays empty until you allow it there yourself: add viewAny(user) and viewScope(user)
+// returning hasAdminRole(user), and let view() admit admins too (the README has the whole file).
+// That rule then applies wherever the policy is checked: your own authorize()/allows() calls and
+// any users API or screen you add.
+import type { Dashboard } from '@strutvane/dashboards/server'
+
+export const dashboards: readonly Dashboard[] = []
+`
+
 /** The `app/dashboards/index.ts` 0.1.0 wrote for an app with a `User` model (main c5abfb1). */
 const LEGACY_USER_INDEX = `// Your dashboards. Add one with: node strut make:dashboard <name>
 // A dashboard needs its permission (e.g. dashboards.overview); each widget also needs what the
@@ -260,9 +297,10 @@ describe('installer', () => {
     expect(existsSync(join(root, INSTALL_PATHS.dashboards))).toBe(false)
   })
 
-  test('uninstall also deletes the unchanged index files 0.1.0 wrote', async () => {
+  test('uninstall also deletes the unchanged index files earlier versions wrote', async () => {
     const legacy = [
       LEGACY_USER_INDEX,
+      INDEX_0_2_0,
       "// Your dashboards. Add one with: node strut make:dashboard <name>\nimport type { Dashboard } from '@strutvane/dashboards/server'\n\nexport const dashboards: readonly Dashboard[] = []\n",
     ]
     for (const index of legacy) {
