@@ -162,7 +162,8 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
   const catalog = { ...DASHBOARDS_MESSAGES_EN, ...options.messages }
   const permissions = options.permissions
   const policies = options.policies
-  const byName = new Map(options.dashboards.map((d) => [d.name, d]))
+  const dashboards = distinctDashboards(options.dashboards, options.logger)
+  const byName = new Map(dashboards.map((d) => [d.name, d]))
   const cacheTtl = options.cacheTtl ?? DEFAULT_CACHE_TTL
   const maxRows = options.maxRows ?? DEFAULT_MAX_ROWS
   const now = options.now ?? (() => new Date())
@@ -274,10 +275,31 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
 
   const list = async (ask: Decisions): Promise<DashboardList> => {
     const visible: DashboardSummary[] = []
-    for (const dashboard of options.dashboards)
+    for (const dashboard of dashboards)
       if (await ask.can(dashboard.permission)) visible.push(summary(dashboard))
     visible.sort((a, b) => a.order - b.order || (a.label < b.label ? -1 : 1))
     return { version: WIRE_VERSION, dashboards: visible }
+  }
+
+  /**
+   * When each (widget, error) left out of a layout was last logged: an outage (a policy store
+   * down) would otherwise log every affected widget on every layout request. Logged again at most
+   * once a minute per widget and error name.
+   */
+  const layoutFailures = new WeakMap<Widget, Map<string, number>>()
+  const layoutFailure = (dashboard: Dashboard, widget: Widget, error: unknown): void => {
+    const { error: name } = failure(error)
+    const seen = layoutFailures.get(widget) ?? new Map<string, number>()
+    layoutFailures.set(widget, seen)
+    const at = Date.now()
+    const last = seen.get(name)
+    if (last !== undefined && at - last < LOG_AGAIN_AFTER_MS) return
+    seen.set(name, at)
+    options.logger?.error('dashboards.widget_failed', {
+      dashboard: dashboard.name,
+      widget: widget.name,
+      error: name,
+    })
   }
 
   /** Widgets already reported as invalid: a broken widget is logged once, not per request. */
@@ -317,12 +339,7 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
       } catch (error) {
         // One widget that can't be checked must not take the layout down: leave it out (fail
         // closed for that widget). A switched-off widget was logged by `resolve`.
-        if (!(error instanceof DashboardsProblem))
-          options.logger?.error('dashboards.widget_failed', {
-            dashboard: dashboard.name,
-            widget: widget.name,
-            ...failure(error),
-          })
+        if (!(error instanceof DashboardsProblem)) layoutFailure(dashboard, widget, error)
         continue
       }
       if (visible) widgets.push(widgetSummary(dashboard, widget))
@@ -606,6 +623,29 @@ function toProblem(error: unknown, logger: Logger | undefined): DashboardsProble
   }
   logger?.error('dashboards.widget_failed', failure(error))
   return new DashboardsProblem('internal_error')
+}
+
+/** How long a widget left out of the layout for the same error stays quiet in the log. */
+const LOG_AGAIN_AFTER_MS = 60_000
+
+/**
+ * The dashboards with a name of their own. Dashboards sharing a name are all left out (which one
+ * was meant can't be known, and a list would show one while the URL opens the other) and logged.
+ * The provider already drops them at boot; this guards a handler built without it.
+ */
+function distinctDashboards(
+  dashboards: readonly Dashboard[],
+  logger: Logger | undefined,
+): Dashboard[] {
+  const named = new Map<string, number>()
+  for (const d of dashboards) named.set(d.name, (named.get(d.name) ?? 0) + 1)
+  for (const [name, times] of named)
+    if (times > 1)
+      logger?.error('dashboards.dashboard_invalid', {
+        dashboard: name,
+        error: `${times} dashboards are named "${name}". Names must be unique: rename all but one.`,
+      })
+  return dashboards.filter((d) => named.get(d.name) === 1)
 }
 
 /** What is logged about an unexpected failure: its name only (a driver error may quote values). */

@@ -103,9 +103,9 @@ export const sales: Dashboard = defineDashboard({
 |---|---|
 | `sum`/`avg`/`min`/`max` | integer, bigInteger, decimal, double |
 | `dateField` (periods, trend buckets) | date, timestamp |
-| `groupBy` (tables) | enum, boolean, foreign id, number, short string (varchar) whose values **repeat**: a status, a category, an author's name |
+| `groupBy` (tables) | enum, boolean, foreign id, integer, decimal, short string (varchar) whose values **repeat**: a status, a category, an author's name (not a double: its values rarely repeat) |
 
-Never usable, in any role: ids, the tenant column, `deleted_at`, long text (`text`), and every column the framework keeps out of API output (`.hidden()`, `.secret()`, the model's `hidden`, and names it treats as secrets such as `password`, `*_token`, `api_key`, `access_key`, `recovery_codes`), plus a broader list of secret-like names (`passcode`, `*_digest`, `*_signing_key`, …). Internal tables (framework and identity bookkeeping such as sessions) can't be read at all.
+Never usable, in any role: ids, the tenant column, `deleted_at`, long text (`text`), and every column the framework keeps out of API output (`.hidden()`, `.secret()`, the model's `hidden`, and names it treats as secrets such as `password`, `*_token`, `api_key`, `access_key`, `recovery_codes`), plus a broader list of secret-like names (`passcode`, `*_digest`, `*_signing_key`, …). Internal tables (framework and identity bookkeeping such as sessions, tokens, roles and teams) can't be read at all, with one exception: `users`, whose access is your own `UserPolicy` (see "A dashboard on users"). `users` has no tenant column, so in an app with tenancy its widgets answer 403 inside a tenant request (no number is ever counted across tenants).
 
 A `table` refuses a **unique** `groupBy` (a column with a unique index, alone or with the tenant column, such as `email`): every group would be one record, so the "table" would list every value (every e-mail address) instead of summarising. Group by a column whose values repeat, or show the records in a list screen.
 

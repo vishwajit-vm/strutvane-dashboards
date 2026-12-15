@@ -159,9 +159,16 @@ describe('a bad widget in the handler', () => {
       now: () => NOW,
       rateLimit: false,
     })
-    const layout = await call(handler, '/mixed')
-    expect(layout.status).toBe(200)
-    expect(names(layout.body)).toEqual(['all'])
+    for (let i = 0; i < 3; i++) {
+      const layout = await call(handler, '/mixed')
+      expect(layout.status).toBe(200)
+      expect(names(layout.body)).toEqual(['all'])
+    }
+    // An outage is logged once a minute per widget and error, not on every layout request (the
+    // ghost widget, whose table isn't in the schema, is the other one left out).
+    const logged = logger.lines.filter((line) => line.startsWith('dashboards.widget_failed'))
+    expect(logged.filter((line) => line.includes('"widget":"posts"'))).toHaveLength(1)
+    expect(logged.filter((line) => line.includes('"widget":"ghosts"'))).toHaveLength(1)
     expect((await call(handler, '/mixed/widgets/posts')).status).toBe(500)
     expect((await call(handler, '/mixed/widgets/all')).status).toBe(200)
     const failures = logger.lines.filter((line) => line.startsWith('dashboards.widget_failed'))
@@ -187,5 +194,44 @@ describe('a bad widget in the handler', () => {
       tables: { ...snapshot.tables, ghosts: { ...invoices, name: 'ghosts' } },
     })
     expect(names((await call(handler, '/mixed')).body)).toEqual(['ghosts', 'posts', 'all'])
+  })
+})
+
+describe('two dashboards with one name, in a handler built without the provider', () => {
+  test('both are left out (list, layout, data) and logged; the others keep working', async () => {
+    const connection = await openEngine('sqlite')
+    try {
+      const logger = recordingLogger()
+      const twin = defineDashboard({
+        name: 'mixed',
+        label: 'Twin',
+        permission: 'dashboards.twin',
+        widgets: [count_all],
+      })
+      const other = defineDashboard({
+        name: 'other',
+        label: 'Other',
+        permission: 'dashboards.other',
+        widgets: [count_all],
+      })
+      const handler = createDashboardsHandler({
+        dashboards: [mixed, twin, other],
+        permissions: permissions(),
+        policies: testPolicies({ Invoice: OPEN_POLICY }),
+        logger,
+        now: () => NOW,
+        rateLimit: false,
+      })
+      const list = (await call(handler, '')).body['dashboards'] as { name: string }[]
+      expect(list.map((d) => d.name)).toEqual(['other'])
+      expect((await call(handler, '/mixed')).status).toBe(404)
+      expect((await call(handler, '/mixed/widgets/all')).status).toBe(404)
+      expect((await call(handler, '/other/widgets/all')).status).toBe(200)
+      expect(logger.lines.filter((l) => l.startsWith('dashboards.dashboard_invalid'))).toHaveLength(
+        1,
+      )
+    } finally {
+      await connection.close()
+    }
   })
 })

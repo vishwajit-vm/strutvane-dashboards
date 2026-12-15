@@ -180,7 +180,7 @@ export interface TrendDefinition<TModel extends DashboardModel> extends WidgetBa
 /** The top N groups of one column by the aggregate. */
 export interface TableDefinition<TModel extends DashboardModel> extends WidgetBase<TModel> {
   /**
-   * An enum, boolean, foreign id, number or short string (varchar) column whose values repeat
+   * An enum, boolean, foreign id, integer, decimal or short string (varchar) column whose values repeat
    * (a status, a category, an author's name). Refused, with the reason: a column with a unique
    * index (every group would be one record, a list of its values rather than a summary), long
    * text (`text`), and, as everywhere, ids, the tenant column, hidden and secret columns.
@@ -488,9 +488,16 @@ export function widgetSource(widget: Widget): string | undefined {
  * it. Read from a captured stack (V8), never from user input.
  */
 function callerLocation(builder: (...args: never[]) => unknown): string | undefined {
-  const holder: { stack?: string } = {}
-  Error.captureStackTrace(holder, builder)
-  const frame = holder.stack?.split('\n')[1]?.trim()
+  const holder: { stack?: unknown } = {}
+  try {
+    Error.captureStackTrace(holder, builder)
+  } catch {
+    return undefined
+  }
+  // A global Error.prepareStackTrace (some tracing tools) may make the stack anything: a widget
+  // must never fail to define because of it.
+  if (typeof holder.stack !== 'string') return undefined
+  const frame = holder.stack.split('\n')[1]?.trim()
   if (frame === undefined) return undefined
   const match = /\(?((?:file:\/\/|\/|[A-Za-z]:[\\/])[^()]*?):(\d+):(\d+)\)?$/.exec(frame)
   if (match === null) return undefined
@@ -501,8 +508,11 @@ function callerLocation(builder: (...args: never[]) => unknown): string | undefi
   } catch {
     return undefined
   }
+  // Relative to the app when inside it; otherwise only the last two path parts, so logs never
+  // carry a home directory or a server's layout.
   const inside = relative(process.cwd(), file)
-  const shown = inside === '' || inside.startsWith('..') || isAbsolute(inside) ? file : inside
+  const outside = inside === '' || inside.startsWith('..') || isAbsolute(inside)
+  const shown = outside ? `…/${file.replaceAll('\\', '/').split('/').slice(-2).join('/')}` : inside
   return `${shown.replaceAll('\\', '/')}:${line}:${column}`
 }
 
@@ -571,7 +581,16 @@ export interface ResolvedWidget {
   readonly columns: readonly string[]
 }
 
-const resolvedWidgets = new WeakMap<Widget, ResolvedWidget>()
+/**
+ * Resolved widgets, each with the schema facts it was checked against (`Model.info()`, which the
+ * framework derives once per registered snapshot): a schema registered again (watch mode after a
+ * migration) re-checks every widget, so a column that became hidden or secret stops being usable
+ * without a restart.
+ */
+const resolvedWidgets = new WeakMap<
+  Widget,
+  { readonly schema: object; readonly resolved: ResolvedWidget }
+>()
 
 /** Column kinds that are long text: nothing to sum, bucket or group by. */
 const LONG_TEXT_KINDS: ReadonlySet<string> = new Set(['text'])
@@ -590,13 +609,20 @@ function pick(
   what: string,
   unique?: () => ReadonlySet<string>,
 ): WidgetColumn {
+  // A grouping (`unique` given) never takes a double: its values are near-unique and inexact, so
+  // the framework doesn't group by them either (RFC-0014 groupable kinds).
   const fits = (c: WidgetColumn): boolean =>
-    roles.includes(c.role) && (unique === undefined || !unique().has(c.name))
+    roles.includes(c.role) &&
+    (unique === undefined || (c.kind !== 'double' && !unique().has(c.name)))
   const found = columns.get(name)
   if (found !== undefined && fits(found)) return found
   const fitting = [...columns.values()].filter(fits).map((c) => c.name)
   const usable = `Usable: ${fitting.length === 0 ? '(none)' : fitting.join(', ')}.`
   const where = `widget "${widget.name}"`
+  if (found !== undefined && roles.includes(found.role) && found.kind === 'double')
+    throw new DashboardsDefinitionError(
+      `${where}: "${name}" is a double (floating point): its values rarely repeat and aren't exact, so it can't be a group. Group by a decimal, an integer or a category. ${usable}`,
+    )
   if (found !== undefined && roles.includes(found.role))
     throw new DashboardsDefinitionError(
       `${where}: "${name}" is unique in ${model.table}, so every group would be one record: a list of its values (every one of them, e.g. every e-mail address), not a summary. Group by a column whose values repeat (a status, a category, a name, a related record). ${usable}`,
@@ -631,9 +657,10 @@ function pick(
  * resolveWidget(revenue).field?.kind // 'decimal'
  */
 export function resolveWidget(widget: Widget): ResolvedWidget {
-  const cached = resolvedWidgets.get(widget)
-  if (cached !== undefined) return cached
   const model = asModel(widget.model)
+  const schema = model.info()
+  const cached = resolvedWidgets.get(widget)
+  if (cached !== undefined && cached.schema === schema) return cached.resolved
   if (isInternalModel(model))
     throw new DashboardsDefinitionError(
       `widget "${widget.name}": ${model.table} is an internal table (framework or identity bookkeeping, such as sessions or tokens). Dashboards never read internal tables: use an app table instead.`,
@@ -662,7 +689,7 @@ export function resolveWidget(widget: Widget): ResolvedWidget {
           columns,
           widget.groupBy,
           ['category', 'relation', 'label', 'numeric'],
-          'a column that can be grouped (an enum, boolean, foreign id, number or short string)',
+          'a column that can be grouped (an enum, boolean, foreign id, integer, decimal or short string)',
           uniqueOnce,
         )
   const names = new Set<string>()
@@ -674,6 +701,6 @@ export function resolveWidget(widget: Widget): ResolvedWidget {
     groupBy,
     columns: Object.freeze([...names]),
   })
-  resolvedWidgets.set(widget, out)
+  resolvedWidgets.set(widget, { schema, resolved: out })
   return out
 }
