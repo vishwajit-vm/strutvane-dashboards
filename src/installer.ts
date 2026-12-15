@@ -103,7 +103,7 @@ export const DASHBOARDS_TEMPLATE = `// Your dashboards (@strutvane/dashboards), 
 //   node strut make:dashboard content
 // writes app/dashboards/content.ts and lists it below. By hand, for a Post model, it looks like:
 //
-//   import { count, type Dashboard, defineDashboard, stat, trend } from '@strutvane/dashboards/server'
+//   import { count, type Dashboard, defineDashboard, stat, table, trend } from '@strutvane/dashboards/server'
 //   import { Post } from '../models/post.ts'
 //
 //   const content: Dashboard = defineDashboard({
@@ -115,10 +115,14 @@ export const DASHBOARDS_TEMPLATE = `// Your dashboards (@strutvane/dashboards), 
 //         dateField: 'created_at', periods: ['30d', '7d'], compare: true }),
 //       trend({ name: 'per_day', label: 'Posts per day', model: Post, aggregate: count(),
 //         dateField: 'created_at', interval: 'day', periods: ['30d'] }),
+//       // A column whose values repeat (a status, a name), never a unique one (email) or long text:
+//       table({ name: 'by_name', label: 'Posts by name', model: Post, aggregate: count(),
+//         groupBy: 'name' }),
 //     ],
 //   })
 //
-// and then [content] in the list below.
+// and then [content] in the list below. Columns are checked when the app starts: a widget that
+// doesn't fit its model is switched off and logged with its file and line; the rest keep working.
 //
 // Who sees a widget: whoever the model's own policy lets list its rows (viewAny, and its
 // viewScope limits the numbers), and who has the <model>.viewAny permission.
@@ -142,10 +146,11 @@ export const dashboards: readonly Dashboard[] = []
 export const EMPTY_DASHBOARDS_TEMPLATE: string = DASHBOARDS_TEMPLATE
 
 /**
- * The `app/dashboards/index.ts` files 0.1.0 wrote, so `node strut remove dashboards` also deletes
- * them while unchanged in an app that installed 0.1.0 and then upgraded.
+ * The `app/dashboards/index.ts` files earlier versions wrote (0.1.0's two, then the guide of 0.1.1
+ * to 0.2.0), so `node strut remove dashboards` also deletes them while unchanged in an app that
+ * installed an older version and then upgraded.
  */
-const INDEX_FILES_0_1_0: readonly string[] = [
+const PREVIOUS_INDEX_FILES: readonly string[] = [
   `// Your dashboards. Add one with: node strut make:dashboard <name>
 // A dashboard needs its permission (e.g. dashboards.overview); each widget also needs what the
 // model's own API needs: its policy's viewAny (whose list scope applies) and <model>.viewAny
@@ -182,6 +187,41 @@ const overview: Dashboard = defineDashboard({
 export const dashboards: readonly Dashboard[] = [overview]
 `,
   `// Your dashboards. Add one with: node strut make:dashboard <name>
+import type { Dashboard } from '@strutvane/dashboards/server'
+
+export const dashboards: readonly Dashboard[] = []
+`,
+  `// Your dashboards (@strutvane/dashboards), served as JSON under /api/_dashboards.
+//
+// Add one on one of your own models:
+//   node strut make:dashboard content
+// writes app/dashboards/content.ts and lists it below. By hand, for a Post model, it looks like:
+//
+//   import { count, type Dashboard, defineDashboard, stat, trend } from '@strutvane/dashboards/server'
+//   import { Post } from '../models/post.ts'
+//
+//   const content: Dashboard = defineDashboard({
+//     name: 'content',
+//     label: 'Content',
+//     permission: 'dashboards.content', // grant it to the roles that should see the dashboard
+//     widgets: [
+//       stat({ name: 'posts', label: 'Posts', model: Post, aggregate: count(),
+//         dateField: 'created_at', periods: ['30d', '7d'], compare: true }),
+//       trend({ name: 'per_day', label: 'Posts per day', model: Post, aggregate: count(),
+//         dateField: 'created_at', interval: 'day', periods: ['30d'] }),
+//     ],
+//   })
+//
+// and then [content] in the list below.
+//
+// Who sees a widget: whoever the model's own policy lets list its rows (viewAny, and its
+// viewScope limits the numbers), and who has the <model>.viewAny permission.
+//
+// Users: app/policies/user.policy.ts lets nobody list users, admins included, so a dashboard on
+// User stays empty until you allow it there yourself: add viewAny(user) and viewScope(user)
+// returning hasAdminRole(user), and let view() admit admins too (the README has the whole file).
+// That rule then applies wherever the policy is checked: your own authorize()/allows() calls and
+// any users API or screen you add.
 import type { Dashboard } from '@strutvane/dashboards/server'
 
 export const dashboards: readonly Dashboard[] = []
@@ -288,7 +328,7 @@ function listedDashboards(index: string): string[] {
 async function removeInstalledFiles(ctx: DevkitInstallContext): Promise<void> {
   const owned: readonly (readonly [string, readonly string[]])[] = [
     [INSTALL_PATHS.config, [CONFIG_TEMPLATE]],
-    [INSTALL_PATHS.dashboards, [DASHBOARDS_TEMPLATE, ...INDEX_FILES_0_1_0]],
+    [INSTALL_PATHS.dashboards, [DASHBOARDS_TEMPLATE, ...PREVIOUS_INDEX_FILES]],
     [INSTALL_PATHS.provider, [PROVIDER_TEMPLATE]],
   ]
   const kept: string[] = []

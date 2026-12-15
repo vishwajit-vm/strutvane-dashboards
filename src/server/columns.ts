@@ -96,15 +96,26 @@ export function isSecretName(name: string): boolean {
 }
 
 /**
- * Is `model`'s table framework or identity bookkeeping (sessions, tokens, recovery codes…)? The
- * framework flags such tables `internal` in their resource metadata and never serves them from
- * an auto controller; dashboards never read them either.
+ * Internal tables a dashboard may still read: `users`. The framework flags it internal (it is an
+ * identity table, never served by an auto controller), but "new users per week" is a core admin
+ * number, and the app owns its access rule: `app/policies/user.policy.ts`, which lets nobody list
+ * users until the developer writes `viewAny`/`viewScope` there (README, "A dashboard on users").
+ * Its secrets (`password`, `remember_token`, …) are never usable, like every secret column.
+ */
+const READABLE_INTERNAL_TABLES: ReadonlySet<string> = new Set(['users'])
+
+/**
+ * Is `model`'s table framework or identity bookkeeping (sessions, tokens, roles, recovery
+ * codes…) that dashboards never read? The framework flags such tables `internal` in their
+ * resource metadata and never serves them from an auto controller. `users` is the one exception
+ * (see {@link READABLE_INTERNAL_TABLES}).
  *
  * @example
- * isInternalModel(asModel(Invoice)) // false
+ * isInternalModel(asModel(Session)) // true
+ * isInternalModel(asModel(User)) // false: readable through the app's UserPolicy
  */
 export function isInternalModel(model: typeof ModelBase): boolean {
-  return model.metadata().internal === true
+  return model.metadata().internal === true && !READABLE_INTERNAL_TABLES.has(model.table)
 }
 
 const ROLE_BY_KIND: Readonly<Record<string, ColumnRole>> = Object.freeze({

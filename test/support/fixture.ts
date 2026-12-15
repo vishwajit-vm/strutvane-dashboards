@@ -156,6 +156,16 @@ export const snapshot: SchemaSnapshot = {
       ],
       indexes: [],
     },
+    // Only in the snapshot: an identity table the framework treats as internal by name alone.
+    sessions: {
+      name: 'sessions',
+      columns: [
+        { name: 'id', kind: 'id', nullable: false },
+        { name: 'ip_address', kind: 'string', nullable: true, length: 45 },
+        { name: 'last_activity', kind: 'timestamp', nullable: true },
+      ],
+      indexes: [],
+    },
     // Only in the snapshot: framework bookkeeping, flagged internal.
     audit_trail: {
       name: 'audit_trail',
@@ -203,6 +213,14 @@ const AuditModel: ModelClass<'invoices', typeof auditOptions> = Model(
   auditOptions,
 )
 export class AuditTrail extends AuditModel {}
+
+/** A session table, internal by its name (identity bookkeeping). */
+const sessionOptions = {} as const
+const SessionModel: ModelClass<'invoices', typeof sessionOptions> = Model(
+  'sessions' as 'invoices',
+  sessionOptions,
+)
+export class Session extends SessionModel {}
 
 /** The in-process engines every data test runs on. */
 export const ENGINES = ['sqlite', 'pglite'] as const

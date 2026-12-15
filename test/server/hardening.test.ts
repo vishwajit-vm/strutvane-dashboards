@@ -3,7 +3,8 @@
  * - parity: every column the framework treats as sensitive (its names and `_<suffix>` endings),
  *   and every secret-like name dashboards' own layer knows, is unusable in every role (sum,
  *   date, groupBy) and never named in a "Usable: …" hint;
- * - internal (framework bookkeeping) tables are refused, whatever the column;
+ * - internal (framework bookkeeping) tables are refused, whatever the column, except `users`
+ *   (read through the app's own UserPolicy);
  * - a table grouped by a string column returns stored text as plain data: `__proto__`,
  *   `constructor` and `toString` are ordinary groups, on every in-process engine.
  */
@@ -36,6 +37,7 @@ import {
   Post,
   permissions,
   SECRET_NAMES,
+  Session,
   seedPosts,
   TENANT_A,
   testPolicies,
@@ -103,6 +105,16 @@ describe('column rules', () => {
       stat(base),
     ])
       expect(refusal(widget)).toContain('audit_trail is an internal table')
+
+    // Internal by name alone (an identity table), without the flag in the schema.
+    const session: DashboardModel = Session
+    expect(
+      refusal(
+        table({ name: 'w', label: 'W', model: session, aggregate: count(), groupBy: 'ip_address' }),
+      ),
+    ).toContain('sessions is an internal table')
+    // `users` is the one internal table a dashboard may read: through the app's UserPolicy
+    // (test/example.test.ts runs that path end to end).
   })
 })
 
