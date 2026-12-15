@@ -11,14 +11,21 @@ import {
   PermissionProviderToken,
 } from '@strutvane/framework/core'
 import type { Connection } from '@strutvane/framework/database'
-import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
 import dashboardsProvider, {
   createDashboardsProvider,
   type DashboardsProviderOptions,
   DashboardsToken,
   readConfig,
 } from '../src/provider.ts'
-import { defineDashboard, stat, sum } from '../src/server/define.ts'
+import {
+  count,
+  DashboardsDefinitionError,
+  defineDashboard,
+  stat,
+  sum,
+  trend,
+} from '../src/server/define.ts'
 import {
   clearTables,
   Invoice,
@@ -30,7 +37,7 @@ import {
   testPolicies,
   USER,
 } from './support/fixture.ts'
-import { sales } from './support/http.ts'
+import { ops, sales } from './support/http.ts'
 
 /** The hook's answer (fails the test when the hook did not answer). */
 function answered(response: Response | undefined): Response {
@@ -41,6 +48,8 @@ function answered(response: Response | undefined): Response {
 interface Booted {
   readonly ask: (url: string, actor?: typeof USER | null) => Promise<Response | undefined>
   readonly warnings: string[]
+  /** Error lines: the message, then the fields as JSON. */
+  readonly errors: { readonly lines: string[] }
   readonly navigation: Record<string, unknown>[]
 }
 
@@ -56,6 +65,7 @@ async function boot(
     providers: [createDashboardsProvider(options)],
   })
   const warnings: string[] = []
+  const errors = { lines: [] as string[] }
   const quiet: Logger = {
     child: () => quiet,
     trace: () => undefined,
@@ -64,7 +74,9 @@ async function boot(
     warn: (message: string) => {
       warnings.push(message)
     },
-    error: () => undefined,
+    error: (message: string, fields?: Record<string, unknown>) => {
+      errors.lines.push(`${message} ${JSON.stringify(fields ?? {})}`)
+    },
     fatal: () => undefined,
     isLevelEnabled: () => true,
     flush: async () => undefined,
@@ -80,6 +92,7 @@ async function boot(
   const hooks = app.make(HooksToken)
   return {
     warnings,
+    errors,
     navigation,
     async ask(url, actor = USER) {
       const payload: HttpRequestHookPayload = {
@@ -193,15 +206,116 @@ describe('dashboards provider', () => {
     expect(stored.size).toBe(1)
   })
 
-  test('a widget naming an unusable column fails the boot', async () => {
-    const bad = defineDashboard({
-      name: 'bad',
-      label: 'Bad',
-      permission: 'dashboards.bad',
-      widgets: [stat({ name: 'x', label: 'X', model: Invoice, aggregate: sum('notes') })],
+  describe('a widget that does not fit its model', () => {
+    const errorsOf = (logger: { lines: string[] }, event: string) =>
+      logger.lines.filter((line) => line.startsWith(event))
+    // `notes` is long text: nothing to sum. `country` is fine.
+    const bad = stat({ name: 'bad', label: 'Bad', model: Invoice, aggregate: sum('notes') })
+    const mixed = defineDashboard({
+      name: 'mixed',
+      label: 'Mixed',
+      permission: 'dashboards.mixed',
+      widgets: [
+        bad,
+        stat({ name: 'good', label: 'Good', model: Invoice, aggregate: sum('total') }),
+      ],
     })
-    await expect(boot({ dashboards: [bad] })).rejects.toThrow(/"notes" is not a numeric column/)
-    await expect(boot({ dashboards: [sales, sales] })).rejects.toThrow(/Two dashboards/)
+    const granted = (a: ReturnType<typeof createApp>) => {
+      a.container.value(PermissionProviderToken, permissions())
+      a.container.value(PolicyRegistryToken, testPolicies({ Invoice: OPEN_POLICY }) as never)
+    }
+
+    test('is switched off: the app boots, the dashboard and the other widgets keep working', async () => {
+      const app = await boot({ dashboards: [mixed, sales], bind: granted })
+      const layout = answered(await app.ask('http://app.test/api/_dashboards/mixed'))
+      expect(layout.status).toBe(200)
+      expect(((await layout.json()) as { widgets: { name: string }[] }).widgets).toEqual([
+        expect.objectContaining({ name: 'good' }),
+      ])
+      // Exactly like a widget that doesn't exist: names can't be probed.
+      const off = answered(await app.ask('http://app.test/api/_dashboards/mixed/widgets/bad'))
+      const missing = answered(await app.ask('http://app.test/api/_dashboards/mixed/widgets/nope'))
+      expect(off.status).toBe(404)
+      expect(await off.text()).toBe(await missing.text())
+      expect(
+        answered(await app.ask('http://app.test/api/_dashboards/mixed/widgets/bad', null)).status,
+      ).toBe(401)
+      expect(
+        answered(await app.ask('http://app.test/api/_dashboards/mixed/widgets/good')).status,
+      ).toBe(200)
+      expect(
+        answered(await app.ask('http://app.test/api/_dashboards/sales/widgets/revenue')).status,
+      ).toBe(200)
+      // Logged once, at boot, at error level, with where it was defined and how to fix it.
+      const reports = errorsOf(app.errors, 'dashboards.widget_invalid')
+      expect(reports).toHaveLength(1)
+      expect(reports[0]).toContain('"dashboard":"mixed"')
+      expect(reports[0]).toContain('"widget":"bad"')
+      expect(reports[0]).toMatch(/"definedAt":"test\/provider\.test\.ts:\d+:\d+"/)
+      expect(reports[0]).toContain('notes\\" is long text')
+      expect(reports[0]).toContain('switched off')
+    })
+
+    test('in APP_ENV=local it is also printed to stderr, framed, with the fix; never elsewhere', async () => {
+      const printed = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        vi.stubEnv('APP_ENV', 'local')
+        await boot({ dashboards: [mixed], bind: granted })
+        expect(printed).toHaveBeenCalledTimes(1)
+        const text = String(printed.mock.calls[0]?.[0])
+        expect(text).toContain('='.repeat(78))
+        expect(text).toContain(
+          '@strutvane/dashboards: widget "bad" of dashboard "mixed" is invalid and has been switched off.',
+        )
+        expect(text).toMatch(/Problem: {4}widget "bad": "notes" is not a numeric column/)
+        expect(text).toMatch(/Defined at: test\/provider\.test\.ts:\d+:\d+/)
+        expect(text).toContain('Fix:')
+        printed.mockClear()
+        for (const environment of ['production', 'testing', 'staging']) {
+          vi.stubEnv('APP_ENV', environment)
+          await boot({ dashboards: [mixed], bind: granted })
+        }
+        vi.unstubAllEnvs()
+        await boot({ dashboards: [mixed], bind: granted })
+        expect(printed).not.toHaveBeenCalled()
+      } finally {
+        vi.unstubAllEnvs()
+        printed.mockRestore()
+      }
+    })
+
+    test('two dashboards with one name are both switched off; the others keep working', async () => {
+      const twin = defineDashboard({
+        name: 'sales',
+        label: 'Sales again',
+        permission: 'dashboards.sales',
+        widgets: [],
+      })
+      const app = await boot({ dashboards: [sales, ops, twin], bind: granted })
+      const list = answered(await app.ask('http://app.test/api/_dashboards'))
+      expect(
+        ((await list.json()) as { dashboards: { name: string }[] }).dashboards.map((d) => d.name),
+      ).toEqual(['ops'])
+      expect(answered(await app.ask('http://app.test/api/_dashboards/sales')).status).toBe(404)
+      const reports = errorsOf(app.errors, 'dashboards.dashboard_invalid')
+      expect(reports).toHaveLength(1)
+      expect(reports[0]).toContain('2 dashboards are named \\"sales')
+      expect(app.navigation.map((item) => item['name'])).toEqual(['dashboards.ops'])
+    })
+
+    test('a shape mistake still throws where the widget is defined (a code error)', () => {
+      expect(() =>
+        trend({
+          name: 'Bad Name',
+          label: 'X',
+          model: Invoice,
+          aggregate: count(),
+          dateField: 'issued_on',
+          interval: 'day',
+          periods: ['7d'],
+        }),
+      ).toThrow(DashboardsDefinitionError)
+    })
   })
 })
 

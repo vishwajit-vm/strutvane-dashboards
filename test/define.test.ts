@@ -3,7 +3,7 @@
 import type { Connection } from '@strutvane/framework/database'
 import { ModelBase } from '@strutvane/framework/database'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
-import { asModel, widgetColumns } from '../src/server/columns.ts'
+import { asModel, uniqueColumns, widgetColumns } from '../src/server/columns.ts'
 import {
   avg,
   checkDashboards,
@@ -17,8 +17,9 @@ import {
   sum,
   table,
   trend,
+  widgetSource,
 } from '../src/server/define.ts'
-import { Invoice, openEngine } from './support/fixture.ts'
+import { Invoice, openEngine, Post } from './support/fixture.ts'
 
 const base = { name: 'w', label: 'W', model: Invoice, aggregate: count() } as const
 
@@ -184,6 +185,43 @@ describe('resolution against the schema', () => {
     expect(resolved.columns).toEqual(['total', 'issued_on', 'status'])
     expect(resolveWidget(w)).toBe(resolved)
     expect(resolveWidget(stat(base)).columns).toEqual([])
+  })
+
+  test('a unique column is never a group: one row per record would list every value', () => {
+    const byEmail = table({ ...base, model: Post, groupBy: 'email' })
+    expect(() => resolveWidget(byEmail)).toThrow(DashboardsDefinitionError)
+    expect(() => resolveWidget(byEmail)).toThrow(
+      /widget "w": "email" is unique in posts, so every group would be one record/,
+    )
+    // The same column is fine where uniqueness doesn't matter, and a repeating string groups.
+    expect(resolveWidget(table({ ...base, model: Post, groupBy: 'name' })).groupBy?.name).toBe(
+      'name',
+    )
+    expect(uniqueColumns(asModel(Post))).toEqual(new Set(['email']))
+    expect(uniqueColumns(asModel(Invoice))).toEqual(new Set())
+  })
+
+  test('every widget knows where it was defined (for the boot report)', () => {
+    const here = /^test\/define\.test\.ts:\d+:\d+$/
+    expect(widgetSource(stat(base))).toMatch(here)
+    expect(
+      widgetSource(trend({ ...base, dateField: 'issued_on', interval: 'day', periods: ['7d'] })),
+    ).toMatch(here)
+    expect(widgetSource(table({ ...base, groupBy: 'status' }))).toMatch(here)
+    const limit = Error.stackTraceLimit
+    try {
+      Error.stackTraceLimit = 0
+      expect(widgetSource(stat(base))).toBeUndefined()
+    } finally {
+      Error.stackTraceLimit = limit
+    }
+  })
+
+  test('a non-model is refused where the widget is defined, even with a resource', () => {
+    const fake = { name: 'Fake', prototype: {}, table: 'invoices' }
+    expect(() => stat({ ...base, model: fake, resource: 'invoice' })).toThrow(
+      /is not a Strutvane model/,
+    )
   })
 
   test('a wrong column names the usable ones', () => {

@@ -27,7 +27,8 @@ import {
   PermissionProviderToken,
   ScreenRegistryToken,
 } from '@strutvane/framework/core'
-import { afterEach, describe, expect, it } from 'vitest'
+import { registerSchema } from '@strutvane/framework/database'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDashboardsProvider, type DashboardsConfig } from '../src/provider.ts'
 import { clip, dashboardScreen, refreshSeconds } from '../src/screens.ts'
 import {
@@ -36,9 +37,10 @@ import {
   DashboardsDefinitionError,
   defineDashboard,
   stat,
+  sum,
   trend,
 } from '../src/server/define.ts'
-import { Invoice, permissions, TENANT_A } from './support/fixture.ts'
+import { Invoice, permissions, snapshot, TENANT_A } from './support/fixture.ts'
 import { ops, sales } from './support/http.ts'
 
 const ADMIN: Actor = { id: '1', type: 'user', roles: ['admin'], attrs: {} }
@@ -56,11 +58,16 @@ function grants(table: Readonly<Record<string, readonly string[]>>): PermissionP
   }
 }
 
-/** A logger that keeps warnings. */
-function memoryLogger(): Logger & { readonly warnings: { message: string; fields?: LogFields }[] } {
+/** A logger that keeps warnings and errors. */
+function memoryLogger(): Logger & {
+  readonly warnings: { message: string; fields?: LogFields }[]
+  readonly errors: { message: string; fields?: LogFields }[]
+} {
   const warnings: { message: string; fields?: LogFields }[] = []
-  const logger: Logger & { readonly warnings: typeof warnings } = {
+  const errors: { message: string; fields?: LogFields }[] = []
+  const logger: Logger & { readonly warnings: typeof warnings; readonly errors: typeof errors } = {
     warnings,
+    errors,
     child: () => logger,
     trace: () => undefined,
     debug: () => undefined,
@@ -68,7 +75,9 @@ function memoryLogger(): Logger & { readonly warnings: { message: string; fields
     warn: (message, fields) => {
       warnings.push({ message, ...(fields === undefined ? {} : { fields }) })
     },
-    error: () => undefined,
+    error: (message, fields) => {
+      errors.push({ message, ...(fields === undefined ? {} : { fields }) })
+    },
     fatal: () => undefined,
     isLevelEnabled: () => true,
     flush: async () => undefined,
@@ -100,6 +109,8 @@ async function screensApp(
     readonly permissions?: PermissionProvider | null
     readonly routing?: Routing
     readonly before?: (app: Application) => void
+    /** `APP_ENV` (default `testing`, so the test client may act as an actor). */
+    readonly appEnv?: string
   } = {},
 ): Promise<ScreensApp> {
   const basePath = mkdtempSync(join(tmpdir(), 'dashboards-screens-'))
@@ -110,7 +121,7 @@ async function screensApp(
     basePath,
     env: {
       APP_NAME: 'Dashboards Test',
-      APP_ENV: 'testing',
+      APP_ENV: options.appEnv ?? 'testing',
       APP_DEBUG: 'false',
       APP_URL: 'http://localhost',
       APP_KEY: `base64:${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64')}`,
@@ -465,5 +476,45 @@ describe('widget display (RFC-0016 §3.6)', () => {
         chart: 'pie' as never,
       }),
     ).toThrow(/chart must be 'line' or 'bar'/)
+  })
+})
+
+describe('a widget that does not fit its model, in the real Application', () => {
+  // The schema the migrations would leave (no database needed: only the columns are checked).
+  const bad = stat({ name: 'bad', label: 'Bad', model: Invoice, aggregate: sum('country') })
+  const withBad = defineDashboard({
+    name: 'content',
+    label: 'Content',
+    permission: 'dashboards.sales',
+    widgets: [bad, stat({ name: 'good', label: 'Good', model: Invoice, aggregate: count() })],
+  })
+
+  it('is switched off: the app boots and the dashboard keeps its screen', async () => {
+    registerSchema(snapshot)
+    const printed = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const { ids, logger } = await screensApp({ dashboards: [withBad, ops] })
+      expect(await ids()).toEqual(['dashboards.ops', 'dashboards.content'])
+      expect(logger.errors.map((e) => e.message)).toEqual(['dashboards.widget_invalid'])
+      expect(logger.errors[0]?.fields).toMatchObject({ dashboard: 'content', widget: 'bad' })
+      // APP_ENV=testing: logged only, nothing printed.
+      expect(printed).not.toHaveBeenCalled()
+    } finally {
+      printed.mockRestore()
+    }
+  })
+
+  it("APP_ENV=local from the app's own environment (not the process) also prints it, framed", async () => {
+    registerSchema(snapshot)
+    const printed = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      await screensApp({ dashboards: [withBad], appEnv: 'local' })
+      expect(printed).toHaveBeenCalledTimes(1)
+      const text = String(printed.mock.calls[0]?.[0])
+      expect(text).toContain('widget "bad" of dashboard "content" is invalid')
+      expect(text).toMatch(/Defined at: test\/screens\.test\.ts:\d+:\d+/)
+    } finally {
+      printed.mockRestore()
+    }
   })
 })
