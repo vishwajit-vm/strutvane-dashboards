@@ -36,6 +36,62 @@ import './tables.ts'
 export const TENANT_A = '0193a0b2-0000-7000-8000-00000000000a'
 export const TENANT_B = '0193a0b2-0000-7000-8000-00000000000b'
 
+/**
+ * The framework's sensitive column names and `x_<suffix>` for each sensitive suffix
+ * (`isSensitiveColumn` in @strutvane/framework 0.5.0, read 2026-12-15), plus names only
+ * dashboards' own layer catches. A parity test checks none of them is ever usable or named.
+ */
+export const FRAMEWORK_SENSITIVE_NAMES = [
+  'password',
+  'password_hash',
+  'passwd',
+  'passcode',
+  'pin_hash',
+  'token',
+  'secret',
+  'salt',
+  'api_key',
+  'apikey',
+  'private_key',
+  'secret_key',
+  'access_key',
+  'signing_key',
+  'encryption_key',
+  'recovery_codes',
+  'otp',
+  'remember_token',
+  'two_factor_secret',
+  'two_factor_recovery_codes',
+] as const
+export const FRAMEWORK_SENSITIVE_SUFFIXES = [
+  'password',
+  'password_hash',
+  'passwd',
+  'token',
+  'secret',
+  'api_key',
+  'apikey',
+  'private_key',
+  'secret_key',
+  'access_key',
+  'signing_key',
+  'encryption_key',
+  'recovery_codes',
+] as const
+export const DASHBOARDS_ONLY_SECRETS = [
+  'aws_access_key',
+  'webhook_signing_key',
+  'door_passcode',
+  'token_digest',
+  'digest',
+] as const
+/** Every secret name of the parity test. */
+export const SECRET_NAMES: readonly string[] = [
+  ...FRAMEWORK_SENSITIVE_NAMES,
+  ...FRAMEWORK_SENSITIVE_SUFFIXES.map((suffix) => `x_${suffix}`),
+  ...DASHBOARDS_ONLY_SECRETS,
+]
+
 /** A fixed clock: Wednesday 2026-11-18, noon UTC. */
 export const NOW: Date = new Date('2026-11-18T12:00:00.000Z')
 
@@ -85,6 +141,33 @@ export const snapshot: SchemaSnapshot = {
       ],
       indexes: [{ name: 'posts_email_unique', columns: ['email'], unique: true }],
     },
+    // Only in the snapshot (never queried): every secret name, as varchar, integer and timestamp.
+    vault: {
+      name: 'vault',
+      columns: [
+        { name: 'id', kind: 'id', nullable: false },
+        { name: 'tenant_id', kind: 'uuid', nullable: false, tenant: true },
+        { name: 'label', kind: 'string', nullable: true, length: 80 },
+        ...SECRET_NAMES.flatMap((name) => [
+          { name, kind: 'string' as const, nullable: true, length: 80 },
+          { name: `${name}_n`, kind: 'integer' as const, nullable: true },
+          { name: `${name}_on`, kind: 'timestamp' as const, nullable: true },
+        ]),
+      ],
+      indexes: [],
+    },
+    // Only in the snapshot: framework bookkeeping, flagged internal.
+    audit_trail: {
+      name: 'audit_trail',
+      internal: true,
+      columns: [
+        { name: 'id', kind: 'id', nullable: false },
+        { name: 'ip_address', kind: 'string', nullable: true, length: 45 },
+        { name: 'action', kind: 'string', nullable: false, length: 40 },
+        { name: 'created_at', kind: 'timestamp', nullable: true },
+      ],
+      indexes: [],
+    },
   },
 }
 
@@ -104,6 +187,22 @@ export class Invoice extends InvoiceModel {}
 const postOptions = {} as const
 const PostModel: ModelClass<'posts', typeof postOptions> = Model('posts', postOptions)
 export class Post extends PostModel {}
+
+/** Every secret name the framework (and dashboards) knows, in one table; only label is usable. */
+const vaultOptions = {} as const
+const VaultModel: ModelClass<'invoices', typeof vaultOptions> = Model(
+  'vault' as 'invoices',
+  vaultOptions,
+)
+export class Vault extends VaultModel {}
+
+/** Framework bookkeeping (`internal: true`): never readable by a widget. */
+const auditOptions = {} as const
+const AuditModel: ModelClass<'invoices', typeof auditOptions> = Model(
+  'audit_trail' as 'invoices',
+  auditOptions,
+)
+export class AuditTrail extends AuditModel {}
 
 /** The in-process engines every data test runs on. */
 export const ENGINES = ['sqlite', 'pglite'] as const

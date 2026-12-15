@@ -316,6 +316,12 @@ function read(row: object, name: string): unknown {
   return Object.hasOwn(row, name) ? Reflect.get(row, name) : null
 }
 
+/**
+ * The group of a row's value, as text. For a string column this is stored, untrusted text (it can
+ * be `__proto__` or `constructor`): groups are therefore keyed in a `Map` and returned as
+ * `{ key, value }` rows, never used as object property names, and rows are read with
+ * `Object.hasOwn` ({@link read}), so no stored value can reach a prototype.
+ */
 function groupKey(value: unknown): string | null {
   if (value === null || value === undefined) return null
   if (typeof value === 'boolean') return value ? 'true' : 'false'

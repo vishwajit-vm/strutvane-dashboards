@@ -47,6 +47,8 @@ import {
 import {
   asModel,
   type DashboardModel,
+  isInternalModel,
+  isSecretName,
   uniqueColumns,
   type WidgetColumn,
   widgetColumns,
@@ -607,7 +609,9 @@ function pick(
     LONG_TEXT_KINDS.has(schema.kind) &&
     schema.hidden !== true &&
     schema.secret !== true &&
-    !model.settings().hidden.has(name)
+    !model.settings().hidden.has(name) &&
+    !isSecretName(name) &&
+    !model.metadata().fields.some((field) => field.name === name && field.hidden)
       ? ` "${name}" is long text, which can't be summed, bucketed or grouped.`
       : ''
   throw new DashboardsDefinitionError(
@@ -630,6 +634,10 @@ export function resolveWidget(widget: Widget): ResolvedWidget {
   const cached = resolvedWidgets.get(widget)
   if (cached !== undefined) return cached
   const model = asModel(widget.model)
+  if (isInternalModel(model))
+    throw new DashboardsDefinitionError(
+      `widget "${widget.name}": ${model.table} is an internal table (framework or identity bookkeeping, such as sessions or tokens). Dashboards never read internal tables: use an app table instead.`,
+    )
   const columns = widgetColumns(model)
   let unique: ReadonlySet<string> | undefined
   // Read lazily: only a table needs it, and the metadata is derived from the whole schema.

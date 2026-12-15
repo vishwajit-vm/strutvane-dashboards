@@ -5,9 +5,12 @@
  * `Model.settings()`), the same facts the ORM enforces. A column is **never** usable when it is:
  * - the primary key or the tenant column (grouping by tenant is a cross-tenant report);
  * - `deleted_at` (soft deletes are a scope, not data);
- * - hidden or secret in the schema or on the model, or named like a secret (`password`, `*_token`,
- *   `api_key`, …): aggregating a secret leaks it as surely as returning it (`min(password_hash)` is
- *   a prefix oracle);
+ * - kept out of API output by the framework: `Model.metadata()` marks it hidden (`.hidden()`,
+ *   `.secret()`, the model's `hidden`, or a name the framework treats as sensitive). This is the
+ *   first layer, so dashboards can't drift from the framework's rule;
+ * - named like a secret by dashboards' own, broader list (`password`, `*_token`, `api_key`,
+ *   `access_key`, `passcode`, `*_digest`, …), the second layer: aggregating a secret leaks it as
+ *   surely as returning it (`min(password_hash)` is a prefix oracle);
  * - free text (`text`, long text), JSON, slugs and UUIDs (no meaningful aggregate or grouping).
  *
  * A table may also not be **grouped by a unique column** (see {@link uniqueColumns}): every group
@@ -71,9 +74,38 @@ export function asModel(model: DashboardModel): typeof ModelBase {
   )
 }
 
-/** Column names that read as secrets, whatever their kind (mirrors the framework's own rule). */
+/**
+ * Column names that read as secrets, whatever their kind. A second layer only: the first is the
+ * framework's own verdict ({@link widgetColumns} drops every column the model's resource metadata
+ * marks hidden, which covers the framework's sensitive names and suffixes whatever this list
+ * says). It matches any `_`-separated part, so it is broader than the framework's suffix rule
+ * (`door_passcode`, `aws_access_key`, `webhook_signing_key`, `token_digest`).
+ */
 const SECRET_NAME =
-  /(^|_)(password|passwd|secret|token|api_?key|private_?key|salt|hash|otp|pin|ssn|iban|cvv|card_?number)(_|$)/i
+  /(^|_)(password|passwd|passcode|secret|token|api_?key|apikey|private_?key|secret_?key|access_?key|signing_?key|encryption_?key|recovery_?codes?|salt|hash|digest|otp|pin|ssn|iban|cvv|card_?number)(_|$)/i
+
+/**
+ * Does `name` read as a secret (the local layer of the secret rule)?
+ *
+ * @example
+ * isSecretName('webhook_signing_key') // true
+ * isSecretName('display_name') // false
+ */
+export function isSecretName(name: string): boolean {
+  return SECRET_NAME.test(name)
+}
+
+/**
+ * Is `model`'s table framework or identity bookkeeping (sessions, tokens, recovery codes…)? The
+ * framework flags such tables `internal` in their resource metadata and never serves them from
+ * an auto controller; dashboards never read them either.
+ *
+ * @example
+ * isInternalModel(asModel(Invoice)) // false
+ */
+export function isInternalModel(model: typeof ModelBase): boolean {
+  return model.metadata().internal === true
+}
 
 const ROLE_BY_KIND: Readonly<Record<string, ColumnRole>> = Object.freeze({
   integer: 'numeric',
@@ -95,12 +127,16 @@ const TENANT_NAMES: ReadonlySet<string> = new Set(['tenant_id', 'team_id'])
  * Every column of `model` a widget may use, by name. Columns not listed here don't exist as far
  * as dashboards are concerned (error messages list only these).
  *
+ * Failure: when the framework can't build the model's metadata (a broken relation declaration),
+ * this throws, and the widget is unavailable (fail closed).
+ *
  * @example
  * widgetColumns(Invoice).get('total')?.role // 'numeric'
  */
 export function widgetColumns(model: typeof ModelBase): ReadonlyMap<string, WidgetColumn> {
   const info = model.info()
-  const hidden = model.settings().hidden
+  const hidden = new Set(model.settings().hidden)
+  for (const field of model.metadata().fields) if (field.hidden) hidden.add(field.name)
   const usable = new Map<string, WidgetColumn>()
   for (const column of info.columns.values()) {
     const role = Object.hasOwn(ROLE_BY_KIND, column.kind) ? ROLE_BY_KIND[column.kind] : undefined
@@ -109,7 +145,7 @@ export function widgetColumns(model: typeof ModelBase): ReadonlyMap<string, Widg
     if (column.tenant === true || TENANT_NAMES.has(column.name)) continue
     if (column.name === 'deleted_at') continue
     if (column.hidden === true || column.secret === true || hidden.has(column.name)) continue
-    if (SECRET_NAME.test(column.name)) continue
+    if (isSecretName(column.name)) continue
     usable.set(column.name, {
       name: column.name,
       role,
