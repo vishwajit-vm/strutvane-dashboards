@@ -108,7 +108,10 @@
     "compat": "^0.5.0",
     "installer": "./dist/installer.mjs",
     "docs": "https://github.com/vishwajit-vm/strutvane-dashboards#readme",
-    "commands": "./dist/commands.mjs"
+    "commands": "./dist/commands.mjs",
+    "allowConsole": [
+      "src/server/report.ts"
+    ]
   },
   "allowScripts": {
     "esbuild@0.18.20": true,

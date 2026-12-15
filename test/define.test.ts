@@ -195,9 +195,20 @@ describe('resolution against the schema', () => {
       /not a date or timestamp column/,
     )
     expect(() => resolveWidget(table({ ...base, groupBy: 'api_token' }))).toThrow(
-      /Hidden and secret columns are never usable/,
+      /Hidden, secret, id, tenant and long-text columns are never usable/,
     )
     expect(() => resolveWidget(table({ ...base, groupBy: 'notes' }))).toThrow(
+      DashboardsDefinitionError,
+    )
+    // Long text says why; a hidden long-text column is never named as such (not even that it is text).
+    expect(() => resolveWidget(table({ ...base, groupBy: 'notes' }))).toThrow(
+      /"notes" is long text, which can't be summed, bucketed or grouped/,
+    )
+    expect(() => resolveWidget(stat({ ...base, aggregate: sum('notes') }))).toThrow(/long text/)
+    expect(() => resolveWidget(table({ ...base, groupBy: 'internal_note' }))).not.toThrow(
+      /long text/,
+    )
+    expect(() => resolveWidget(table({ ...base, groupBy: 'internal_note' }))).toThrow(
       DashboardsDefinitionError,
     )
   })

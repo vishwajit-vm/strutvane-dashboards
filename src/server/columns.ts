@@ -8,7 +8,11 @@
  * - hidden or secret in the schema or on the model, or named like a secret (`password`, `*_token`,
  *   `api_key`, …): aggregating a secret leaks it as surely as returning it (`min(password_hash)` is
  *   a prefix oracle);
- * - free text, JSON, slugs and UUIDs (no meaningful aggregate or grouping).
+ * - free text (`text`, long text), JSON, slugs and UUIDs (no meaningful aggregate or grouping).
+ *
+ * A table may also not be **grouped by a unique column** (see {@link uniqueColumns}): every group
+ * would be one record, which is a listing of that column (every e-mail address, say), not a
+ * summary. `define.ts` refuses it with the reason.
  *
  * The rule mirrors `@strutvane/charts` by design, but is written here: add-ons never import each
  * other (integration map §1). Both should move to a framework helper (RFC "Framework gaps").
@@ -114,4 +118,18 @@ export function widgetColumns(model: typeof ModelBase): ReadonlyMap<string, Widg
     })
   }
   return usable
+}
+
+/**
+ * The columns of `model` that hold a different value in every row: covered by a single-column
+ * unique index (per tenant in a tenant table), as the framework's resource metadata reports them.
+ * Grouping by one gives one group per record: a list of its values, not a chart.
+ *
+ * @example
+ * uniqueColumns(asModel(User)).has('email') // true
+ */
+export function uniqueColumns(model: typeof ModelBase): ReadonlySet<string> {
+  const unique = new Set<string>()
+  for (const field of model.metadata().fields) if (field.unique) unique.add(field.name)
+  return unique
 }

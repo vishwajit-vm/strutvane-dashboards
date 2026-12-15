@@ -38,6 +38,18 @@
  * error or a policy that can't compile → 403/500 (fail closed) with a log line; a PermissionProvider
  * that throws → 500, logged, never "allowed".
  *
+ * **One bad widget never breaks the others.** The provider leaves invalid widgets out at boot;
+ * the handler can still meet one lazily (built without the provider, or before the schema was
+ * registered):
+ * - a widget whose columns don't fit its model (a {@link DashboardsDefinitionError}) is switched
+ *   off: absent from the layout and 404 for its data, exactly like a widget that doesn't exist,
+ *   and logged once (`dashboards.widget_invalid`, with where it was defined). It is checked again
+ *   on every request, so a schema fix heals it without a restart;
+ * - any other failure while checking or authorizing one widget (a schema not registered, a policy
+ *   that can't compile) leaves that widget out of the layout, logged (`dashboards.widget_failed`),
+ *   and its data answers 500. The layout and every other widget still answer. Only a failure of
+ *   the dashboard's own permission check (the PermissionProvider itself) fails the whole layout.
+ *
  * @module
  */
 import { createHash } from 'node:crypto'
@@ -70,6 +82,7 @@ import {
   type ResolvedWidget,
   resolveWidget,
   type Widget,
+  widgetSource,
 } from './define.ts'
 import { computeWidget, DEFAULT_MAX_ROWS } from './engine.ts'
 import {
@@ -267,12 +280,53 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
     return { version: WIRE_VERSION, dashboards: visible }
   }
 
+  /** Widgets already reported as invalid: a broken widget is logged once, not per request. */
+  const reported = new WeakSet<Widget>()
+
+  /**
+   * The widget checked against its model. An invalid one is switched off: logged once and
+   * answered like a widget that doesn't exist (404). Retried on every call, so a widget fixed by
+   * a schema change heals without a restart.
+   */
+  const resolve = (dashboard: Dashboard, widget: Widget): ResolvedWidget => {
+    try {
+      return resolveWidget(widget)
+    } catch (error) {
+      if (!(error instanceof DashboardsDefinitionError)) throw error
+      if (!reported.has(widget)) {
+        reported.add(widget)
+        options.logger?.error('dashboards.widget_invalid', {
+          dashboard: dashboard.name,
+          widget: widget.name,
+          definedAt: widgetSource(widget) ?? null,
+          error: error.message,
+          effect: 'This widget is switched off (left out of the layout, 404) until it is fixed.',
+        })
+      }
+      throw new DashboardsProblem('not_found')
+    }
+  }
+
   const layout = async (ask: Decisions, name: string): Promise<DashboardView> => {
     const dashboard = await openable(ask, name)
     const widgets: WidgetSummary[] = []
-    for (const widget of dashboard.widgets)
-      if ((await access(ask, resolveWidget(widget))) !== undefined)
-        widgets.push(widgetSummary(dashboard, widget))
+    for (const widget of dashboard.widgets) {
+      let visible: boolean
+      try {
+        visible = (await access(ask, resolve(dashboard, widget))) !== undefined
+      } catch (error) {
+        // One widget that can't be checked must not take the layout down: leave it out (fail
+        // closed for that widget). A switched-off widget was logged by `resolve`.
+        if (!(error instanceof DashboardsProblem))
+          options.logger?.error('dashboards.widget_failed', {
+            dashboard: dashboard.name,
+            widget: widget.name,
+            ...failure(error),
+          })
+        continue
+      }
+      if (visible) widgets.push(widgetSummary(dashboard, widget))
+    }
     return { version: WIRE_VERSION, dashboard: summary(dashboard), widgets }
   }
 
@@ -287,7 +341,7 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
       ? dashboard.widgets.find((w) => w.name === request.widget)
       : undefined
     if (widget === undefined) throw new DashboardsProblem('not_found')
-    const resolved = resolveWidget(widget)
+    const resolved = resolve(dashboard, widget)
     // Access before anything about the widget is read: a hidden widget answers exactly like a
     // missing one (404), whatever the query says.
     const scope = await access(ask, resolved)
@@ -550,12 +604,13 @@ function toProblem(error: unknown, logger: Logger | undefined): DashboardsProble
     logger?.warn('dashboards.tenancy_refused', { error: errorName(error) })
     return new DashboardsProblem('forbidden')
   }
-  logger?.error('dashboards.widget_failed', {
-    error: errorName(error),
-    // Only definition errors carry a message worth logging; a driver error may quote row values.
-    ...(error instanceof DashboardsDefinitionError ? { message: error.message } : {}),
-  })
+  logger?.error('dashboards.widget_failed', failure(error))
   return new DashboardsProblem('internal_error')
+}
+
+/** What is logged about an unexpected failure: its name only (a driver error may quote values). */
+function failure(error: unknown): { readonly error: string } {
+  return { error: errorName(error) }
 }
 
 function errorName(error: unknown): string {
