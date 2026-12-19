@@ -39,6 +39,10 @@
  *   name, `limit: 500`, an unknown interval) still throw where `stat`/`trend`/`table`/
  *   `defineDashboard` run, like a type error, because they show on the very first run. This is the
  *   line `@strutvane/charts` draws for its metrics;
+ * - **a widget on `users` in an app with tenancy on** (the skeleton's `users` is shared by every
+ *   team, `{ global: true }`): switched off and reported the same way, because its numbers would
+ *   cover other tenants' people; allowed when tenancy is off or `users` has a tenant column.
+ *   Whether tenancy is on comes from the app's database manager, else `config('tenancy')`;
  * - **a widget whose model's schema isn't registered yet** (some test setups): checked on its
  *   first request instead; if it fails then, only that widget fails (see the handler);
  * - **two dashboards with one name:** both are switched off (which one was meant can't be known)
@@ -49,7 +53,12 @@
  *
  * @module
  */
-import { CacheManagerToken, denyAllPermissions, PolicyRegistryToken } from '@strutvane/framework'
+import {
+  CacheManagerToken,
+  DatabaseManagerToken,
+  denyAllPermissions,
+  PolicyRegistryToken,
+} from '@strutvane/framework'
 import {
   HTTP_HOOKS,
   type HttpRequestHookPayload,
@@ -181,13 +190,16 @@ export function createDashboardsProvider(options: DashboardsProviderOptions = {}
       const logger = app.container.has(LoggerToken)
         ? app.make(LoggerToken).child({ component: 'dashboards' })
         : undefined
+      const tenancy = tenancyOf(app)
       const dashboards = usableDashboards(
         options.dashboards ?? (app.container.has(DashboardsToken) ? app.make(DashboardsToken) : []),
         logger,
         isLocal(app),
+        tenancy,
       )
       const handler = createDashboardsHandler({
         dashboards,
+        tenancy,
         permissions: permissionsFor(app, logger),
         ...policiesFor(app, logger),
         basePath: cfg.path ?? DEFAULT_BASE_PATH,
@@ -233,6 +245,7 @@ function usableDashboards(
   dashboards: readonly Dashboard[],
   logger: Logger | undefined,
   local: boolean,
+  tenancy: boolean,
 ): Dashboard[] {
   const named = new Map<string, number>()
   for (const dashboard of dashboards)
@@ -260,7 +273,7 @@ function usableDashboards(
       continue
     }
     const widgets = dashboard.widgets.filter((widget) =>
-      widgetFits(dashboard, widget, logger, local),
+      widgetFits(dashboard, widget, logger, local, tenancy),
     )
     usable.push(
       widgets.length === dashboard.widgets.length
@@ -277,9 +290,10 @@ function widgetFits(
   widget: Widget,
   logger: Logger | undefined,
   local: boolean,
+  tenancy: boolean,
 ): boolean {
   try {
-    resolveWidget(widget)
+    resolveWidget(widget, { tenancy })
     return true
   } catch (error) {
     if (error instanceof DashboardsDefinitionError) {
@@ -355,6 +369,22 @@ function isLocal(app: object): boolean {
     // An Application that can't read its environment yet: fall back to the process.
   }
   return process.env['APP_ENV'] === 'local'
+}
+
+/**
+ * Does the app run with tenancy on? Its database manager says so (`tenantColumn()`); an app
+ * without one (the core `createApp`) is read from `config('tenancy').enabled`; with neither,
+ * tenancy is off, the framework's default (`config/tenancy.ts` turns it on). Decides whether
+ * widgets on `users`, which every tenant shares, may answer.
+ *
+ * @example
+ * tenancyOf(app) // false in a single-tenant app
+ */
+function tenancyOf(app: Pick<Application, 'container' | 'make' | 'settings'>): boolean {
+  if (app.container.has(DatabaseManagerToken))
+    return app.make(DatabaseManagerToken).tenantColumn() !== undefined
+  const tenancy: unknown = Reflect.get(app.settings, 'tenancy')
+  return typeof tenancy === 'object' && tenancy !== null && Reflect.get(tenancy, 'enabled') === true
 }
 
 /** The app's PermissionProvider, or deny-all with a warning (fail closed, every environment). */

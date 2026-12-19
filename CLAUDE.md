@@ -22,7 +22,7 @@ Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboard
 | `src/shared/period.ts` | UTC periods, windows and buckets |
 | `src/shared/messages.ts` | The message catalog (RFC-0003) |
 | `src/server/define.ts` | `defineDashboard`, widget builders, aggregate helpers, definition and schema checks |
-| `src/server/columns.ts` | Which columns a widget may use (never ids, tenant, hidden per `Model.metadata()`, secret-named, long text); unique columns; internal tables (except `users`) |
+| `src/server/columns.ts` | Which columns a widget may use (never ids, tenant, hidden per `Model.metadata()`, secret-named, auth bookkeeping `two_factor_*`/`current_team_id`, long text); unique columns; internal tables (except `users`, and that only with tenancy off or a tenant column) |
 | `src/server/engine.ts` | The aggregate engine (builder only; COUNT push-down, bounded rows otherwise) |
 | `src/server/numbers.ts` | Exact accumulation (scaled bigints for decimals) |
 | `src/server/handler.ts` | Endpoints, access checks (class policy AND PermissionProvider), per-request memo, cache keys, error mapping |

@@ -148,6 +148,12 @@ export interface DashboardsHandlerOptions {
   readonly now?: () => Date
   /** Messages over the English catalog (translations). */
   readonly messages?: MessageCatalog
+  /**
+   * Does the app run with tenancy on? Decides whether widgets on `users` (shared by every tenant
+   * in the skeleton) may answer: only when tenancy is off, or `users` has a tenant column. Omitted
+   * means unknown, and such widgets are switched off (fail closed). The provider passes it.
+   */
+  readonly tenancy?: boolean
 }
 
 /** The handler the provider plugs into `http.onRequest`. */
@@ -333,7 +339,7 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
     const schema = widgetSchemaToken(widget)
     if (failures.get(widget)?.schema === schema) throw new DashboardsProblem('not_found')
     try {
-      const resolved = resolveWidget(widget)
+      const resolved = resolveWidget(widget, { tenancy: options.tenancy })
       failures.delete(widget)
       return resolved
     } catch (error) {
@@ -361,13 +367,22 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
     }
   }
 
-  const layout = async (ask: Decisions, name: string): Promise<DashboardView> => {
+  const layout = async (
+    ask: Decisions,
+    name: string,
+    context: DashboardsRequestContext,
+  ): Promise<DashboardView> => {
     const dashboard = await openable(ask, name)
     const widgets: WidgetSummary[] = []
     for (const widget of dashboard.widgets) {
       let visible: boolean
       try {
-        visible = (await access(ask, resolve(dashboard, widget))) !== undefined
+        const resolved = resolve(dashboard, widget)
+        // A widget on a tenant table answers 403 in a request without a tenant, every time: it
+        // is left out of the layout instead of drawing a card that can only fail.
+        visible =
+          !(context.tenantId === undefined && isTenantTable(resolved)) &&
+          (await access(ask, resolved)) !== undefined
       } catch (error) {
         // One widget that can't be checked must not take the layout down: leave it out (fail
         // closed for that widget). A switched-off widget was logged by `resolve`.
@@ -442,7 +457,7 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
       }
       if (second === undefined) {
         rejectParameters(url.searchParams, [], catalog)
-        return layout(ask, first)
+        return layout(ask, first, context)
       }
       if (second === 'widgets' && third !== undefined && extra.length === 0)
         return data(
@@ -569,6 +584,11 @@ function cacheKey(
  * expired).
  */
 const CACHE_GENERATION = 2
+
+/** Do the widget's rows belong to one tenant (`t.tenant()`)? */
+function isTenantTable(resolved: ResolvedWidget): boolean {
+  return asModel(resolved.widget.model).metadata().tenant !== undefined
+}
 
 /** Fingerprints by resolved widget (a resolved widget is one per definition and schema). */
 const FINGERPRINTS = new WeakMap<ResolvedWidget, string>()

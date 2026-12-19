@@ -11,6 +11,7 @@
  * - named like a secret by dashboards' own, broader list (`password`, `*_token`, `api_key`,
  *   `access_key`, `passcode`, `*_digest`, …), the second layer: aggregating a secret leaks it as
  *   surely as returning it (`min(password_hash)` is a prefix oracle);
+ * - `@strutvane/auth`'s bookkeeping (`two_factor_*`, `current_team_id`; {@link isAuthBookkeeping});
  * - free text (`text`, long text), JSON, slugs and UUIDs (no meaningful aggregate or grouping).
  *
  * A table may also not be **grouped by a unique column** (see {@link uniqueColumns}): every group
@@ -100,7 +101,10 @@ export function isSecretName(name: string): boolean {
  * identity table, never served by an auto controller), but "new users per week" is a core admin
  * number, and the app owns its access rule: `app/policies/user.policy.ts`, which lets nobody list
  * users until the developer writes `viewAny`/`viewScope` there (README, "A dashboard on users").
- * Its secrets (`password`, `remember_token`, …) are never usable, like every secret column.
+ * Its secrets (`password`, `remember_token`, …) and auth's bookkeeping ({@link isAuthBookkeeping})
+ * are never usable. Only while its rows belong to one tenant, or tenancy is off
+ * ({@link sharedTableProblem}): the skeleton's `users` is shared by every team (`global`), so with
+ * tenancy on a count of it would count other tenants' people.
  */
 const READABLE_INTERNAL_TABLES: ReadonlySet<string> = new Set(['users'])
 
@@ -117,6 +121,46 @@ const READABLE_INTERNAL_TABLES: ReadonlySet<string> = new Set(['users'])
 export function isInternalModel(model: typeof ModelBase): boolean {
   return model.metadata().internal === true && !READABLE_INTERNAL_TABLES.has(model.table)
 }
+
+/**
+ * Why a readable internal table (`users`) can't be used by a widget in this app, or `undefined`
+ * when it can: its rows belong to one tenant (`t.tenant()`), or tenancy is known to be off.
+ * Tables that are not readable internal tables are not judged here.
+ *
+ * `tenancy` is what the app runs with: `true` (on), `false` (off), or `undefined` when the caller
+ * couldn't tell (a handler built without the provider), which fails closed.
+ *
+ * @example
+ * sharedTableProblem(asModel(User), true) // 'users is shared by every tenant …'
+ * sharedTableProblem(asModel(User), false) // undefined
+ */
+export function sharedTableProblem(
+  model: typeof ModelBase,
+  tenancy: boolean | undefined,
+): string | undefined {
+  if (!READABLE_INTERNAL_TABLES.has(model.table)) return undefined
+  if (model.metadata().tenant !== undefined || tenancy === false) return undefined
+  return tenancy === true
+    ? `${model.table} is shared by every tenant (it has no tenant column) and tenancy is on, so a widget on it would count other tenants' records. Use a table whose rows belong to the tenant (team members, say).`
+    : `${model.table} is shared by every tenant (it has no tenant column), and dashboards was not told whether tenancy is on. Pass \`tenancy\` to createDashboardsHandler (the provider does this for you).`
+}
+
+/**
+ * Is `name` one of `@strutvane/auth`'s bookkeeping columns: the two-factor state
+ * (`two_factor_secret`, `two_factor_confirmed_at`, `two_factor_last_step`, any `two_factor_*`) or
+ * the signed-in team (`current_team_id`)? They describe how people sign in, not the app's data,
+ * so no widget may sum, bucket or group by them, on any table. (`*_secret`, recovery codes and
+ * tokens are refused as secrets already.)
+ *
+ * @example
+ * isAuthBookkeeping('two_factor_confirmed_at') // true
+ * isAuthBookkeeping('confirmed_at') // false
+ */
+export function isAuthBookkeeping(name: string): boolean {
+  return AUTH_BOOKKEEPING.test(name)
+}
+
+const AUTH_BOOKKEEPING = /^(two_factor_.*|current_team_id)$/i
 
 const ROLE_BY_KIND: Readonly<Record<string, ColumnRole>> = Object.freeze({
   integer: 'numeric',
@@ -156,7 +200,7 @@ export function widgetColumns(model: typeof ModelBase): ReadonlyMap<string, Widg
     if (column.tenant === true || TENANT_NAMES.has(column.name)) continue
     if (column.name === 'deleted_at') continue
     if (column.hidden === true || column.secret === true || hidden.has(column.name)) continue
-    if (isSecretName(column.name)) continue
+    if (isSecretName(column.name) || isAuthBookkeeping(column.name)) continue
     usable.set(column.name, {
       name: column.name,
       role,

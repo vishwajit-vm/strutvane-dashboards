@@ -49,6 +49,7 @@ import {
   type DashboardModel,
   isInternalModel,
   isSecretName,
+  sharedTableProblem,
   uniqueColumns,
   type WidgetColumn,
   widgetColumns,
@@ -589,8 +590,23 @@ export interface ResolvedWidget {
  */
 const resolvedWidgets = new WeakMap<
   Widget,
-  { readonly schema: object; readonly resolved: ResolvedWidget }
+  {
+    readonly schema: object
+    readonly tenancy: boolean | undefined
+    readonly resolved: ResolvedWidget
+  }
 >()
+
+/**
+ * What {@link resolveWidget} needs to know about the app.
+ *
+ * @example
+ * const options: ResolveOptions = { tenancy: true }
+ */
+export interface ResolveOptions {
+  /** Is tenancy on? `undefined` when unknown (then `users` is refused: fail closed). */
+  readonly tenancy?: boolean | undefined
+}
 
 /** Column kinds that are long text: nothing to sum, bucket or group by. */
 const LONG_TEXT_KINDS: ReadonlySet<string> = new Set(['text'])
@@ -673,18 +689,27 @@ export function widgetSchemaToken(widget: Widget): object {
  *   or long-text `groupBy`; the message says why and lists only the usable columns. The provider
  *   and the handler switch such a widget off instead of failing the boot or the dashboard.
  *
+ * `options.tenancy` says whether the app runs with tenancy on; it decides whether `users` (shared
+ * by every tenant in the skeleton) may be read. Unknown (omitted) fails closed for `users` only.
+ *
  * @example
  * resolveWidget(revenue).field?.kind // 'decimal'
+ * resolveWidget(newUsers, { tenancy: false }) // a widget on `users` in a single-tenant app
  */
-export function resolveWidget(widget: Widget): ResolvedWidget {
+export function resolveWidget(widget: Widget, options: ResolveOptions = {}): ResolvedWidget {
   const model = asModel(widget.model)
   const schema = model.info()
+  const tenancy = options.tenancy
   const cached = resolvedWidgets.get(widget)
-  if (cached !== undefined && cached.schema === schema) return cached.resolved
+  if (cached !== undefined && cached.schema === schema && cached.tenancy === tenancy)
+    return cached.resolved
   if (isInternalModel(model))
     throw new DashboardsDefinitionError(
       `widget "${widget.name}": ${model.table} is an internal table (framework or identity bookkeeping, such as sessions or tokens). Dashboards never read internal tables: use an app table instead.`,
     )
+  const shared = sharedTableProblem(model, tenancy)
+  if (shared !== undefined)
+    throw new DashboardsDefinitionError(`widget "${widget.name}": ${shared}`)
   const columns = widgetColumns(model)
   let unique: ReadonlySet<string> | undefined
   // Read lazily: only a table needs it, and the metadata is derived from the whole schema.
@@ -721,6 +746,6 @@ export function resolveWidget(widget: Widget): ResolvedWidget {
     groupBy,
     columns: Object.freeze([...names]),
   })
-  resolvedWidgets.set(widget, { schema, resolved: out })
+  resolvedWidgets.set(widget, { schema, tenancy, resolved: out })
   return out
 }
