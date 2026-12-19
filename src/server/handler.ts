@@ -87,6 +87,7 @@ import {
   type WidgetSummary,
 } from '../shared/contract.ts'
 import { DASHBOARDS_MESSAGES_EN, type MessageCatalog } from '../shared/messages.ts'
+import { asModel } from './columns.ts'
 import {
   type Dashboard,
   DashboardsDefinitionError,
@@ -395,7 +396,7 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
     const scope = await access(ask, resolved)
     if (scope === undefined) throw new DashboardsProblem('not_found')
     const period = readPeriod(widget, request.query, catalog)
-    const key = cacheKey(context, actor, scope.filter, dashboard.name, widget.name, period)
+    const key = cacheKey(context, actor, scope.filter, dashboard.name, resolved, period)
     const cache = cacheTtl > 0 ? options.cache : undefined
     // The cache is read and written inside the tenant scope, like the computation.
     const pipeline = async (): Promise<WidgetData> => {
@@ -530,14 +531,16 @@ function rejectParameters(
  * - the whole actor: id, type, tenant, roles and attributes. A row filter may refer to the actor
  *   (`{ $actor: 'attrs.region' }`) and a policy's per-row `view` may read any of it, so the key
  *   holds the values those references bind to, not just the actor's id;
- * - the exact row filter (class-policy scope AND provider filter), dashboard, widget and period.
+ * - the exact row filter (class-policy scope AND provider filter), dashboard, widget and period;
+ * - the widget's definition and its table's schema ({@link widgetFingerprint}), so a redeploy that
+ *   changes a widget under the same name, or a migration, never serves the old result.
  */
 function cacheKey(
   context: DashboardsRequestContext,
   actor: Actor,
   filter: QueryFilter,
   dashboard: string,
-  widget: string,
+  resolved: ResolvedWidget,
   period: PeriodSpec | undefined,
 ): string {
   const hash = createHash('sha256')
@@ -551,7 +554,8 @@ function cacheKey(
         actor.attrs,
         filter,
         dashboard,
-        widget,
+        resolved.widget.name,
+        widgetFingerprint(resolved),
         period ?? null,
       ]),
     )
@@ -565,6 +569,51 @@ function cacheKey(
  * expired).
  */
 const CACHE_GENERATION = 2
+
+/** Fingerprints by resolved widget (a resolved widget is one per definition and schema). */
+const FINGERPRINTS = new WeakMap<ResolvedWidget, string>()
+
+/**
+ * A digest of everything a widget's numbers depend on besides the request: its table, the
+ * definition (kind, function, columns, interval, limit, comparison, periods) and the schema facts
+ * of its table (every column's definition, soft deletes). The schema is hashed by content, not by
+ * the identity of `Model.info()`, so processes sharing one cache store agree on the key; it is
+ * computed once per resolved widget, which is new for every registered schema.
+ *
+ * @example
+ * widgetFingerprint(resolveWidget(revenue)) // 'a3f…' (64 hex characters)
+ */
+function widgetFingerprint(resolved: ResolvedWidget): string {
+  const known = FINGERPRINTS.get(resolved)
+  if (known !== undefined) return known
+  const w = resolved.widget
+  const info = asModel(w.model).info()
+  const digest = createHash('sha256')
+    .update(
+      JSON.stringify(
+        [
+          info.name,
+          info.softDeletes,
+          [...info.columns.values()],
+          w.resource,
+          w.kind,
+          w.fn,
+          w.field ?? null,
+          w.dateField ?? null,
+          w.groupBy ?? null,
+          w.interval ?? null,
+          w.limit,
+          w.compare,
+          w.periods,
+        ],
+        // A column default may be a bigint; anything else JSON can't hold (a function) drops out.
+        (_key, value: unknown) => (typeof value === 'bigint' ? `${value}n` : value),
+      ),
+    )
+    .digest('hex')
+  FINGERPRINTS.set(resolved, digest)
+  return digest
+}
 
 /** The rate-limit and in-flight key of an actor. */
 function actorKeyOf(actor: Actor): string {

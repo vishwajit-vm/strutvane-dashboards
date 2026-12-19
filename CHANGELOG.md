@@ -8,7 +8,7 @@
   
   At request time, a widget that fails its check for any reason (its columns, or a table that isn't migrated) is switched off the same way (404, never a 500 that would tell a real name from a typo) and logged once per schema, not once per request; a new schema re-checks it, so a fix heals without a restart. A widget whose model's policy throws is left out of the layout with a logged error and its data answers 500; the layout and the other widgets still answer. Signed out, every dashboards URL answers the same 401.
   
-  A `table` grouped by a string column (or by related ids that aren't whole numbers or UUIDs) answers with `openKeys: true`: its keys are stored text, to be drawn as text and looked up with a `Map`, as in `@strutvane/charts`. Cached 0.2.0 results are not reused (they lack the marker).
+  A `table` grouped by a string column (or by related ids that aren't whole numbers or UUIDs) answers with `openKeys: true`: its keys are stored text, to be drawn as text and looked up with a `Map`, as in `@strutvane/charts`. Cached 0.2.0 results are not reused (they lack the marker). Cache keys also hold a fingerprint of the widget's definition and its table's schema, so a widget redefined under the same name, or a migration, never gets an old result.
   
   `table` refuses a unique `groupBy` column (one row per record would list every value, such as every e-mail address) and doubles, with the reason; long text stays refused and now says why. Columns the framework keeps out of API output are never usable, the secret-name list is wider, and internal tables (flagged internal, on the framework's list such as sessions, tokens and roles, or any `team_*` table) are refused, except `users`, which your `UserPolicy` governs.
   

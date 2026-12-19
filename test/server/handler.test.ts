@@ -2,9 +2,9 @@
  * The HTTP endpoints: listing, layout, widget data, parameters, errors, caching and limits.
  * Attack-style tests (tenancy, authorization bypass, injection, DoS) are in `security.test.ts`.
  */
-import type { Connection } from '@strutvane/framework/database'
+import { type Connection, registerSchema } from '@strutvane/framework/database'
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
-import { defineDashboard, stat, sum } from '../../src/server/define.ts'
+import { count, defineDashboard, stat, sum } from '../../src/server/define.ts'
 import { createDashboardsHandler } from '../../src/server/handler.ts'
 import { DASHBOARDS_PROBLEM_CODES } from '../../src/server/problems.ts'
 import { formatMessage } from '../../src/shared/messages.ts'
@@ -17,6 +17,7 @@ import {
   openEngine,
   permissions,
   seedInvoices,
+  snapshot,
   TENANT_A,
   testPolicies,
 } from '../support/fixture.ts'
@@ -187,6 +188,60 @@ describe('cache', () => {
     const other = await call(handler, '/sales/widgets/revenue', { actor: OTHER })
     expect(other.body['value']).toBe(25)
     expect(cache.store.size).toBe(2)
+  })
+
+  test('a widget redefined under the same name, or a schema change, never gets the old entry', async () => {
+    // Two deployments sharing one cache store: the same dashboard and widget name, defined
+    // differently. Each must compute its own result.
+    const cache = memoryCache()
+    const deploy = (widget: ReturnType<typeof stat>) =>
+      createDashboardsHandler({
+        dashboards: [
+          defineDashboard({
+            name: 'sales',
+            label: 'Sales',
+            permission: 'dashboards.sales',
+            widgets: [widget],
+          }),
+        ],
+        permissions: permissions(),
+        policies: testPolicies({ Invoice: OPEN_POLICY }),
+        cache,
+        now: () => NOW,
+        rateLimit: false,
+      })
+    const before = deploy(
+      stat({ name: 'kpi', label: 'K', model: Invoice, aggregate: sum('total') }),
+    )
+    const after = deploy(stat({ name: 'kpi', label: 'K', model: Invoice, aggregate: count() }))
+    expect((await call(before, '/sales/widgets/kpi')).body['value']).toBe(65)
+    const counted = await call(after, '/sales/widgets/kpi')
+    expect(counted.body['fn']).toBe('count')
+    expect(counted.body['value']).toBe(3)
+    expect(cache.store.size).toBe(2)
+    // The same definition again shares its entry (the key is stable across handlers).
+    const again = deploy(stat({ name: 'kpi', label: 'K', model: Invoice, aggregate: sum('total') }))
+    await call(again, '/sales/widgets/kpi')
+    expect(cache.store.size).toBe(2)
+    // A schema change (a migration added a column) is a new key too.
+    const invoices = snapshot.tables['invoices']
+    if (invoices === undefined) throw new Error('fixture changed')
+    try {
+      registerSchema({
+        ...snapshot,
+        tables: {
+          ...snapshot.tables,
+          invoices: {
+            ...invoices,
+            columns: [...invoices.columns, { name: 'region', kind: 'string', nullable: true }],
+          },
+        },
+      })
+      await call(again, '/sales/widgets/kpi')
+      expect(cache.store.size).toBe(3)
+    } finally {
+      registerSchema(snapshot)
+    }
   })
 
   test('a broken or foreign cache entry is ignored, and a failing cache never breaks the widget', async () => {
