@@ -61,6 +61,12 @@
  * Signed out, every request answers 401 before any dashboard or widget is looked up, so an
  * existing, a switched-off and an unknown widget can't be told apart.
  *
+ * A request that carries a tenant never reads a table every tenant shares (`users` without a
+ * tenant column): such a widget is switched off for that request (404, left out of the layout),
+ * whatever `tenancy` the handler was given. Repeated failures are logged at most once a minute
+ * per dashboard, widget and error (and actor, for a refused tenancy), the next line counting the
+ * ones left out; a `TenantScopeMissingError` is logged every time.
+ *
  * @module
  */
 import { createHash } from 'node:crypto'
@@ -87,7 +93,7 @@ import {
   type WidgetSummary,
 } from '../shared/contract.ts'
 import { DASHBOARDS_MESSAGES_EN, type MessageCatalog } from '../shared/messages.ts'
-import { asModel } from './columns.ts'
+import { asModel, sharedTableProblem } from './columns.ts'
 import {
   type Dashboard,
   DashboardsDefinitionError,
@@ -305,18 +311,95 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
   const layoutFailures = new WeakMap<Widget, LogThrottle>()
   const layoutFailure = (dashboard: Dashboard, widget: Widget, error: unknown): void => {
     const { error: name } = failure(error)
-    const seen = layoutFailures.get(widget) ?? createLogThrottle(Date.now)
+    const seen = layoutFailures.get(widget) ?? createLogThrottle()
     layoutFailures.set(widget, seen)
-    if (!seen(name)) return
+    const suppressed = seen(name)
+    if (suppressed === undefined) return
     options.logger?.error('dashboards.widget_failed', {
       dashboard: dashboard.name,
       widget: widget.name,
       error: name,
+      ...(suppressed > 0 ? { suppressed } : {}),
     })
   }
 
   /** Repeated failures answered by {@link toProblem} are logged at most once a minute each. */
-  const quiet = createLogThrottle(Date.now)
+  const quiet = createLogThrottle()
+
+  /**
+   * Map any error to a problem; unexpected ones are logged and answered 500 (fail closed).
+   *
+   * Logging: a refused tenancy (`TenantRequiredError`: a tenant table without a tenant) is a
+   * client or configuration mistake that repeats on every request, so it is logged once a minute
+   * per dashboard, widget, actor and error, and the next line says how many were left out
+   * (`suppressed`). A `TenantScopeMissingError` is a scoping bug: it is logged every time. Other
+   * failures are logged once a minute per dashboard, widget and error name.
+   */
+  const toProblem = (error: unknown, where: Where): DashboardsProblem => {
+    if (error instanceof DashboardsProblem) return error
+    const fields = {
+      dashboard: where.dashboard ?? null,
+      widget: where.widget ?? null,
+      error: errorName(error),
+    }
+    if (error instanceof TenantScopeMissingError) {
+      options.logger?.warn('dashboards.tenancy_refused', { ...fields, actor: where.actor ?? null })
+      return new DashboardsProblem('forbidden')
+    }
+    if (error instanceof TenantRequiredError) {
+      const key = `tenancy_refused|${fields.error}|${fields.dashboard}|${fields.widget}|${where.actor}`
+      const suppressed = quiet(key)
+      if (suppressed !== undefined)
+        options.logger?.warn('dashboards.tenancy_refused', {
+          ...fields,
+          actor: where.actor ?? null,
+          ...(suppressed > 0 ? { suppressed } : {}),
+        })
+      return new DashboardsProblem('forbidden')
+    }
+    const suppressed = quiet(`widget_failed|${fields.error}|${fields.dashboard}|${fields.widget}`)
+    if (suppressed !== undefined)
+      options.logger?.error('dashboards.widget_failed', {
+        ...fields,
+        ...(suppressed > 0 ? { suppressed } : {}),
+      })
+    return new DashboardsProblem('internal_error')
+  }
+
+  /**
+   * Widgets reported as reading a table every tenant shares (`users`) in a request that carries
+   * a tenant: logged once each.
+   */
+  const sharedReported = new WeakSet<Widget>()
+
+  /**
+   * The request-time guard on shared tables, independent of how tenancy was detected: a request
+   * that carries a tenant runs with tenancy on, so a widget on a table every tenant shares
+   * (`users` without a tenant column) would count other tenants' records. It is switched off for
+   * that request like an invalid widget (404, left out of the layout), whatever `tenancy` the
+   * handler was given.
+   */
+  const guardShared = (
+    dashboard: Dashboard,
+    resolved: ResolvedWidget,
+    context: DashboardsRequestContext,
+  ): void => {
+    if (context.tenantId === undefined) return
+    const problem = sharedTableProblem(asModel(resolved.widget.model), true)
+    if (problem === undefined) return
+    const widget = resolved.widget
+    if (!sharedReported.has(widget)) {
+      sharedReported.add(widget)
+      options.logger?.error('dashboards.widget_invalid', {
+        dashboard: dashboard.name,
+        widget: widget.name,
+        definedAt: widgetSource(widget) ?? null,
+        error: `widget "${widget.name}": ${problem}`,
+        effect: 'This widget is switched off in tenant requests (left out of the layout, 404).',
+      })
+    }
+    throw new DashboardsProblem('not_found')
+  }
 
   /**
    * The widgets that failed their check, each with the schema it failed on. Until the schema
@@ -371,13 +454,16 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
     ask: Decisions,
     name: string,
     context: DashboardsRequestContext,
+    where: Where,
   ): Promise<DashboardView> => {
     const dashboard = await openable(ask, name)
+    where.dashboard = dashboard.name
     const widgets: WidgetSummary[] = []
     for (const widget of dashboard.widgets) {
       let visible: boolean
       try {
         const resolved = resolve(dashboard, widget)
+        guardShared(dashboard, resolved, context)
         // A widget on a tenant table answers 403 in a request without a tenant, every time: it
         // is left out of the layout instead of drawing a card that can only fail.
         visible =
@@ -401,11 +487,14 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
   ): Promise<WidgetData> => {
     const { actor, context } = request
     const dashboard = await openable(ask, request.dashboard)
+    request.where.dashboard = dashboard.name
     const widget = WIDGET_SEGMENT.test(request.widget)
       ? dashboard.widgets.find((w) => w.name === request.widget)
       : undefined
     if (widget === undefined) throw new DashboardsProblem('not_found')
+    request.where.widget = widget.name
     const resolved = resolve(dashboard, widget)
+    guardShared(dashboard, resolved, context)
     // Access before anything about the widget is read: a hidden widget answers exactly like a
     // missing one (404), whatever the query says.
     const scope = await access(ask, resolved)
@@ -439,10 +528,15 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
     return context.tenantId === undefined ? pipeline() : runWithTenant(context.tenantId, pipeline)
   }
 
-  const route = async (request: Request, context: DashboardsRequestContext): Promise<unknown> => {
+  const route = async (
+    request: Request,
+    context: DashboardsRequestContext,
+    where: Where,
+  ): Promise<unknown> => {
     if (request.method !== 'GET') throw new DashboardsProblem('method_not_allowed')
     const actor = context.actor
     if (actor === null) throw new DashboardsProblem('unauthenticated')
+    where.actor = actorKeyOf(actor)
     // Every endpoint counts: route middleware (`throttle:api`) never runs for these.
     limiter.hit(actorKeyOf(actor))
     const url = new URL(request.url)
@@ -457,12 +551,12 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
       }
       if (second === undefined) {
         rejectParameters(url.searchParams, [], catalog)
-        return layout(ask, first, context)
+        return layout(ask, first, context, where)
       }
       if (second === 'widgets' && third !== undefined && extra.length === 0)
         return data(
           ask,
-          { actor, context, dashboard: first, widget: third, query: url.searchParams },
+          { actor, context, dashboard: first, widget: third, query: url.searchParams, where },
           signal,
         )
       throw new DashboardsProblem('not_found')
@@ -476,8 +570,10 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
       return path === basePath || path.startsWith(`${basePath}/`)
     },
     async fetch(request, context) {
+      // Filled in as the request is understood (only names that exist), for the log lines.
+      const where: Where = {}
       try {
-        const body = await route(request, context)
+        const body = await route(request, context, where)
         return new Response(JSON.stringify(body), {
           status: 200,
           headers: {
@@ -487,7 +583,7 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
           },
         })
       } catch (error) {
-        return problemResponse(toProblem(error, options.logger, quiet), catalog)
+        return problemResponse(toProblem(error, where), catalog)
       }
     },
   }
@@ -675,8 +771,16 @@ interface Decisions {
   policy(resolved: ResolvedWidget): Promise<PolicyAccess | undefined>
 }
 
+/** What a log line may say about the request: names that exist, and the actor key. */
+interface Where {
+  dashboard?: string
+  widget?: string
+  actor?: string
+}
+
 /** A widget data request, as the router parsed it. */
 interface DataRequest {
+  readonly where: Where
   readonly actor: Actor
   readonly context: DashboardsRequestContext
   readonly dashboard: string
@@ -721,44 +825,46 @@ async function writeCache(
   }
 }
 
-/** Map any error to a problem; unexpected ones are logged and answered 500 (fail closed). */
-function toProblem(
-  error: unknown,
-  logger: Logger | undefined,
-  quiet: LogThrottle,
-): DashboardsProblem {
-  if (error instanceof DashboardsProblem) return error
-  if (error instanceof TenantRequiredError || error instanceof TenantScopeMissingError) {
-    // Every request of a misconfigured client would log again: once a minute per error name.
-    if (quiet(`tenancy_refused|${errorName(error)}`))
-      logger?.warn('dashboards.tenancy_refused', { error: errorName(error) })
-    return new DashboardsProblem('forbidden')
-  }
-  if (quiet(`widget_failed|${errorName(error)}`))
-    logger?.error('dashboards.widget_failed', failure(error))
-  return new DashboardsProblem('internal_error')
-}
+/**
+ * Asked before logging a line under `key`: `undefined` to stay quiet, or the number of lines left
+ * out under that key since the last one logged (0 the first time), for its `suppressed` field.
+ */
+export type LogThrottle = (key: string) => number | undefined
 
-/** `true` when a line with this key may be logged now (at most once a minute per key). */
-type LogThrottle = (key: string) => boolean
+/** Keys one throttle remembers; the oldest is forgotten first (an actor key per client). */
+const MAX_THROTTLE_KEYS = 1000
 
 /**
  * A throttle for repeated log lines: an outage (a policy store down, a client without a tenant)
- * would otherwise log the same line on every request. Keys are bounded by the code paths (event
- * and error name), never by request data, so the map stays small.
+ * would otherwise log the same line on every request. At most one line a minute per key, and the
+ * next line counts the ones left out. The clock is monotonic (`performance.now()`), so a wall
+ * clock set back can't silence a key; a negative difference logs at once all the same. Keys come
+ * from the code path and names that exist (and actor keys), at most {@link MAX_THROTTLE_KEYS}.
  *
  * @example
- * const quiet = createLogThrottle(Date.now)
- * if (quiet('widget_failed|TypeError')) logger.error('dashboards.widget_failed', …)
+ * const quiet = createLogThrottle()
+ * const suppressed = quiet('widget_failed|TypeError|sales|revenue')
+ * if (suppressed !== undefined) logger.error('dashboards.widget_failed', { suppressed })
  */
-function createLogThrottle(clock: () => number): LogThrottle {
-  const last = new Map<string, number>()
+export function createLogThrottle(clock: () => number = () => performance.now()): LogThrottle {
+  const last = new Map<string, { at: number; suppressed: number }>()
   return (key) => {
     const at = clock()
     const seen = last.get(key)
-    if (seen !== undefined && at - seen < LOG_AGAIN_AFTER_MS) return false
-    last.set(key, at)
-    return true
+    if (seen !== undefined) {
+      const elapsed = at - seen.at
+      if (elapsed >= 0 && elapsed < LOG_AGAIN_AFTER_MS) {
+        seen.suppressed += 1
+        return undefined
+      }
+      last.delete(key)
+    }
+    if (last.size >= MAX_THROTTLE_KEYS) {
+      const oldest = last.keys().next()
+      if (oldest.done !== true) last.delete(oldest.value)
+    }
+    last.set(key, { at, suppressed: 0 })
+    return seen?.suppressed ?? 0
   }
 }
 

@@ -2,10 +2,15 @@
  * The HTTP endpoints: listing, layout, widget data, parameters, errors, caching and limits.
  * Attack-style tests (tenancy, authorization bypass, injection, DoS) are in `security.test.ts`.
  */
-import { type Connection, registerSchema } from '@strutvane/framework/database'
+import type { Policy } from '@strutvane/framework'
+import {
+  type Connection,
+  registerSchema,
+  TenantScopeMissingError,
+} from '@strutvane/framework/database'
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
 import { count, defineDashboard, stat, sum } from '../../src/server/define.ts'
-import { createDashboardsHandler } from '../../src/server/handler.ts'
+import { createDashboardsHandler, createLogThrottle } from '../../src/server/handler.ts'
 import { DASHBOARDS_PROBLEM_CODES } from '../../src/server/problems.ts'
 import { formatMessage } from '../../src/shared/messages.ts'
 import {
@@ -299,42 +304,101 @@ describe('failures', () => {
     expect(errors).toEqual(['dashboards.widget_invalid'])
   })
 
-  test('repeated refusals and failures are logged at most once a minute each, then again', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
+  test('repeated refusals and failures are logged once a minute per key, then with the count left out', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
     try {
-      vi.setSystemTime(new Date('2026-12-19T10:00:00Z'))
-      const warnings: string[] = []
-      const errors: string[] = []
+      const warnings: { message: string; fields: Record<string, unknown> }[] = []
+      const errors: { message: string; fields: Record<string, unknown> }[] = []
+      const logger = fieldLogger(warnings, errors)
       const tenantless = createDashboardsHandler({
         dashboards: [sales],
         permissions: permissions(),
         policies: testPolicies({ Invoice: OPEN_POLICY }),
-        logger: quietLogger(warnings, errors),
+        logger,
         rateLimit: false,
       })
-      // A tenant table without a tenant: 403 on every request, one warning a minute.
+      const noTenant = { tenantId: undefined }
+      // A tenant table without a tenant: 403 on every request, one warning a minute per
+      // dashboard, widget and actor, naming them.
       for (let i = 0; i < 5; i++)
-        expect(
-          (await call(tenantless, '/sales/widgets/invoices', { tenantId: undefined })).status,
-        ).toBe(403)
-      expect(warnings).toEqual(['dashboards.tenancy_refused'])
+        expect((await call(tenantless, '/sales/widgets/invoices', noTenant)).status).toBe(403)
+      expect(warnings).toEqual([
+        {
+          message: 'dashboards.tenancy_refused',
+          fields: {
+            dashboard: 'sales',
+            widget: 'invoices',
+            error: 'TenantRequiredError',
+            actor: 'user:7',
+          },
+        },
+      ])
+      // Another actor and another widget are other keys.
+      await call(tenantless, '/sales/widgets/invoices', { ...noTenant, actor: OTHER })
+      await call(tenantless, '/sales/widgets/revenue', noTenant)
+      expect(warnings.map((w) => [w.fields['actor'], w.fields['widget']])).toEqual([
+        ['user:7', 'invoices'],
+        ['user:8', 'invoices'],
+        ['user:7', 'revenue'],
+      ])
       // A broken PermissionProvider: 500 on every request, one error line a minute.
       const broken = createDashboardsHandler({
         dashboards: [sales],
         permissions: permissions({ broken: true }),
-        logger: quietLogger([], errors),
+        logger,
         rateLimit: false,
       })
       for (let i = 0; i < 5; i++) expect((await call(broken, '/sales')).status).toBe(500)
-      expect(errors).toEqual(['dashboards.widget_failed'])
-      vi.setSystemTime(new Date('2026-12-19T10:01:01Z'))
-      await call(tenantless, '/sales/widgets/invoices', { tenantId: undefined })
+      expect(errors.map((e) => e.message)).toEqual(['dashboards.widget_failed'])
+      vi.advanceTimersByTime(61_000)
+      await call(tenantless, '/sales/widgets/invoices', noTenant)
       await call(broken, '/sales')
-      expect(warnings).toHaveLength(2)
-      expect(errors).toHaveLength(2)
+      // The next line counts what was left out.
+      expect(warnings.at(-1)?.fields['suppressed']).toBe(4)
+      expect(errors.at(-1)?.fields['suppressed']).toBe(4)
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  test('a scoping bug (TenantScopeMissingError) is logged every time, never throttled', async () => {
+    const warnings: { message: string; fields: Record<string, unknown> }[] = []
+    const scopeBug = {
+      viewAny: () => true,
+      viewScope: () => {
+        throw new TenantScopeMissingError('invoices', 'test: a join without the tenant condition')
+      },
+    } as unknown as Policy<unknown>
+    const handler = createDashboardsHandler({
+      dashboards: [sales],
+      permissions: permissions(),
+      policies: testPolicies({ Invoice: scopeBug }),
+      logger: fieldLogger(warnings, []),
+      rateLimit: false,
+    })
+    for (let i = 0; i < 3; i++)
+      expect((await call(handler, '/sales/widgets/invoices')).status).toBe(403)
+    expect(warnings).toHaveLength(3)
+    expect(warnings[0]?.fields).toMatchObject({
+      dashboard: 'sales',
+      widget: 'invoices',
+      error: 'TenantScopeMissingError',
+    })
+  })
+
+  test('the throttle uses a monotonic clock, and a clock that goes back logs at once', () => {
+    let now = 1_000_000
+    const quiet = createLogThrottle(() => now)
+    expect(quiet('k')).toBe(0)
+    now += 10
+    expect(quiet('k')).toBeUndefined()
+    now -= 5_000
+    expect(quiet('k')).toBe(1)
+    // Keys are independent, and the default clock is performance.now().
+    expect(quiet('other')).toBe(0)
+    const real = createLogThrottle()
+    expect(real('k')).toBe(0)
+    expect(real('k')).toBeUndefined()
   })
 
   test('the clock defaults to now', async () => {
@@ -359,6 +423,28 @@ function quietLogger(warnings: string[], errors: string[] = []) {
     },
     error: (message: string) => {
       errors.push(message)
+    },
+    fatal: () => undefined,
+    isLevelEnabled: () => true,
+    flush: async () => undefined,
+  }
+  return logger
+}
+
+function fieldLogger(
+  warnings: { message: string; fields: Record<string, unknown> }[],
+  errors: { message: string; fields: Record<string, unknown> }[],
+) {
+  const logger = {
+    child: () => logger,
+    trace: () => undefined,
+    debug: () => undefined,
+    info: () => undefined,
+    warn: (message: string, fields?: Record<string, unknown>) => {
+      warnings.push({ message, fields: fields ?? {} })
+    },
+    error: (message: string, fields?: Record<string, unknown>) => {
+      errors.push({ message, fields: fields ?? {} })
     },
     fatal: () => undefined,
     isLevelEnabled: () => true,

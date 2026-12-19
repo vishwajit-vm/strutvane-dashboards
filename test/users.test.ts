@@ -38,7 +38,6 @@ import {
   openEngine,
   permissions,
   snapshot,
-  TENANT_A,
   testPolicies,
   USER,
 } from './support/fixture.ts'
@@ -198,8 +197,51 @@ describe('users and tenancy', () => {
       now: () => NOW,
       rateLimit: false,
     })
-    const layout = (await call(tenantOff, '/people')).body['widgets'] as { name: string }[]
+    // A single-tenant app: requests carry no tenant.
+    const layout = (await call(tenantOff, '/people', { tenantId: undefined })).body['widgets'] as {
+      name: string
+    }[]
     expect(layout.map((w) => w.name)).toEqual(['new_users'])
+  })
+})
+
+describe('the request-time guard on shared tables', () => {
+  test('told tenancy is off, a request that carries a tenant still never reads users', async () => {
+    const people = defineDashboard({
+      name: 'people',
+      label: 'People',
+      permission: 'dashboards.people',
+      widgets: [
+        newUsers,
+        stat({ name: 'invoices', label: 'I', model: Invoice, aggregate: count() }),
+      ],
+    })
+    const logger = recording()
+    const handler = createDashboardsHandler({
+      dashboards: [people],
+      permissions: permissions(),
+      policies: testPolicies({ User: OPEN_POLICY, Invoice: OPEN_POLICY }),
+      tenancy: false,
+      logger,
+      now: () => NOW,
+      rateLimit: false,
+    })
+    for (let i = 0; i < 2; i++) {
+      // `call` sends TENANT_A by default: the request runs with tenancy on.
+      const layout = (await call(handler, '/people')).body['widgets'] as { name: string }[]
+      expect(layout.map((w) => w.name)).toEqual(['invoices'])
+      const off = await call(handler, '/people/widgets/new_users')
+      expect(off.status).toBe(404)
+      expect(off.body).toEqual((await call(handler, '/people/widgets/nope')).body)
+    }
+    const reports = logger.lines.filter((l) => l.startsWith('dashboards.widget_invalid'))
+    expect(reports).toHaveLength(1)
+    expect(reports[0]).toContain('shared by every tenant')
+    // Without a tenant in the request (tenancy off), the same widget is in the layout again.
+    const single = (await call(handler, '/people', { tenantId: undefined })).body['widgets'] as {
+      name: string
+    }[]
+    expect(single.map((w) => w.name)).toEqual(['new_users'])
   })
 })
 
@@ -233,7 +275,8 @@ describe('the provider learns tenancy from the app', () => {
         const payload: HttpRequestHookPayload = {
           request: new Request('http://app.test/api/_dashboards/people'),
           actor: USER,
-          tenant: { id: TENANT_A, strategy: 'shared' },
+          // A single-tenant request; with tenancy on the widget is gone at boot anyway.
+          tenant: undefined,
         }
         const out = (await hooks.run('http.onRequest', payload)) as HttpRequestHookPayload
         const response = out.response
@@ -282,8 +325,9 @@ describe('a request without a tenant', () => {
       now: () => NOW,
       rateLimit: false,
     })
+    // In a tenant request `users` is left out too (the request-time guard: shared by every tenant).
     const inTenant = (await call(handler, '/mixed')).body['widgets'] as { name: string }[]
-    expect(inTenant.map((w) => w.name)).toEqual(['invoices', 'new_users'])
+    expect(inTenant.map((w) => w.name)).toEqual(['invoices'])
     const noTenant = (await call(handler, '/mixed', { tenantId: undefined })).body['widgets'] as {
       name: string
     }[]
