@@ -246,7 +246,8 @@ describe('authorization', () => {
     const handler = makeHandler({ broken: true }, { logger })
     for (const path of ['', '/sales', '/sales/widgets/revenue'])
       expect((await call(handler, path)).status, path).toBe(500)
-    expect(errors.length).toBe(3)
+    // Logged, once a minute for the same failure (not once per request: an outage would flood).
+    expect(errors).toEqual(['dashboards.widget_failed'])
   })
 
   test('hidden and secret columns can never be aggregated, even when declared', async () => {

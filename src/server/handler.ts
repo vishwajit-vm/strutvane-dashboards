@@ -302,21 +302,21 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
    * down) would otherwise log every affected widget on every layout request. Logged again at most
    * once a minute per widget and error name.
    */
-  const layoutFailures = new WeakMap<Widget, Map<string, number>>()
+  const layoutFailures = new WeakMap<Widget, LogThrottle>()
   const layoutFailure = (dashboard: Dashboard, widget: Widget, error: unknown): void => {
     const { error: name } = failure(error)
-    const seen = layoutFailures.get(widget) ?? new Map<string, number>()
+    const seen = layoutFailures.get(widget) ?? createLogThrottle(Date.now)
     layoutFailures.set(widget, seen)
-    const at = Date.now()
-    const last = seen.get(name)
-    if (last !== undefined && at - last < LOG_AGAIN_AFTER_MS) return
-    seen.set(name, at)
+    if (!seen(name)) return
     options.logger?.error('dashboards.widget_failed', {
       dashboard: dashboard.name,
       widget: widget.name,
       error: name,
     })
   }
+
+  /** Repeated failures answered by {@link toProblem} are logged at most once a minute each. */
+  const quiet = createLogThrottle(Date.now)
 
   /**
    * The widgets that failed their check, each with the schema it failed on. Until the schema
@@ -487,7 +487,7 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
           },
         })
       } catch (error) {
-        return problemResponse(toProblem(error, options.logger), catalog)
+        return problemResponse(toProblem(error, options.logger, quiet), catalog)
       }
     },
   }
@@ -722,14 +722,44 @@ async function writeCache(
 }
 
 /** Map any error to a problem; unexpected ones are logged and answered 500 (fail closed). */
-function toProblem(error: unknown, logger: Logger | undefined): DashboardsProblem {
+function toProblem(
+  error: unknown,
+  logger: Logger | undefined,
+  quiet: LogThrottle,
+): DashboardsProblem {
   if (error instanceof DashboardsProblem) return error
   if (error instanceof TenantRequiredError || error instanceof TenantScopeMissingError) {
-    logger?.warn('dashboards.tenancy_refused', { error: errorName(error) })
+    // Every request of a misconfigured client would log again: once a minute per error name.
+    if (quiet(`tenancy_refused|${errorName(error)}`))
+      logger?.warn('dashboards.tenancy_refused', { error: errorName(error) })
     return new DashboardsProblem('forbidden')
   }
-  logger?.error('dashboards.widget_failed', failure(error))
+  if (quiet(`widget_failed|${errorName(error)}`))
+    logger?.error('dashboards.widget_failed', failure(error))
   return new DashboardsProblem('internal_error')
+}
+
+/** `true` when a line with this key may be logged now (at most once a minute per key). */
+type LogThrottle = (key: string) => boolean
+
+/**
+ * A throttle for repeated log lines: an outage (a policy store down, a client without a tenant)
+ * would otherwise log the same line on every request. Keys are bounded by the code paths (event
+ * and error name), never by request data, so the map stays small.
+ *
+ * @example
+ * const quiet = createLogThrottle(Date.now)
+ * if (quiet('widget_failed|TypeError')) logger.error('dashboards.widget_failed', …)
+ */
+function createLogThrottle(clock: () => number): LogThrottle {
+  const last = new Map<string, number>()
+  return (key) => {
+    const at = clock()
+    const seen = last.get(key)
+    if (seen !== undefined && at - seen < LOG_AGAIN_AFTER_MS) return false
+    last.set(key, at)
+    return true
+  }
 }
 
 /** How long a widget left out of the layout for the same error stays quiet in the log. */

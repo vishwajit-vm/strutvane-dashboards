@@ -299,6 +299,44 @@ describe('failures', () => {
     expect(errors).toEqual(['dashboards.widget_invalid'])
   })
 
+  test('repeated refusals and failures are logged at most once a minute each, then again', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-19T10:00:00Z'))
+      const warnings: string[] = []
+      const errors: string[] = []
+      const tenantless = createDashboardsHandler({
+        dashboards: [sales],
+        permissions: permissions(),
+        policies: testPolicies({ Invoice: OPEN_POLICY }),
+        logger: quietLogger(warnings, errors),
+        rateLimit: false,
+      })
+      // A tenant table without a tenant: 403 on every request, one warning a minute.
+      for (let i = 0; i < 5; i++)
+        expect(
+          (await call(tenantless, '/sales/widgets/invoices', { tenantId: undefined })).status,
+        ).toBe(403)
+      expect(warnings).toEqual(['dashboards.tenancy_refused'])
+      // A broken PermissionProvider: 500 on every request, one error line a minute.
+      const broken = createDashboardsHandler({
+        dashboards: [sales],
+        permissions: permissions({ broken: true }),
+        logger: quietLogger([], errors),
+        rateLimit: false,
+      })
+      for (let i = 0; i < 5; i++) expect((await call(broken, '/sales')).status).toBe(500)
+      expect(errors).toEqual(['dashboards.widget_failed'])
+      vi.setSystemTime(new Date('2026-12-19T10:01:01Z'))
+      await call(tenantless, '/sales/widgets/invoices', { tenantId: undefined })
+      await call(broken, '/sales')
+      expect(warnings).toHaveLength(2)
+      expect(errors).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   test('the clock defaults to now', async () => {
     const handler = createDashboardsHandler({
       dashboards: [sales],
