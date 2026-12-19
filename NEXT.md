@@ -71,6 +71,27 @@ Scope widened on 2026-12-19: parity with `@strutvane/charts` 0.1.2 (`src/server/
      dashboard on users". `test/users.test.ts`.
   5. ef7614c (info): `tenancy_refused` / `widget_failed` from `toProblem` are throttled (once a
      minute per error name, the layout's throttle shared via `createLogThrottle`).
+- **Done (second agent, 2026-12-19/20, after the follow-up review: all five fixes confirmed;
+  four more, version stays 0.2.1, CHANGELOG entry edited in place):**
+  - e4654d6 L1: request-time guard in the handler (`guardShared`), independent of how tenancy
+    was detected: a request with a tenant and a shared `users` (`sharedTableProblem(model, true)`)
+    → 404, left out of the layout, `widget_invalid` logged once per widget. Test in
+    `test/users.test.ts` (handler told `tenancy: false`, request with a tenant).
+  - e4654d6 L2: `toProblem` moved into the handler; throttle keys and log fields carry dashboard,
+    widget (names that exist only) and error, plus the actor key for `tenancy_refused`; the next
+    logged line has `suppressed: n`; `TenantScopeMissingError` is never throttled; at most 1000
+    keys per throttle (oldest dropped). Tests in `test/server/handler.test.ts`.
+  - e4654d6 I1: `createLogThrottle` uses `performance.now()`; a negative difference logs at once
+    (unit test with an injected clock).
+  - b7615f5 I2: `test/screens.test.ts` boots a real v2 Application with tenancy on via
+    `config('tenancy')` and via `configureOrm` in a provider's `register()`: `tenantColumn()` is
+    `'team_id'` and the `users` widget is switched off; a control with tenancy off keeps it.
+  - Existing `test/users.test.ts` cases now send no tenant where they model a single-tenant app.
+  - Results (2026-12-20, at b7615f5, Windows, *agent-reported*, run once): `npm ci` then
+    `npm run ci` via the slot runner: exit 0, **18 files, 272 passed**, type errors none,
+    coverage 98 / 93.75 / 99.58 / 99.01, build OK (`_test-logs/dash021-gate-3.log`);
+    `npm run test:integration` (`dash021`): exit 0, 2 passed, Docker clean
+    (`dash021-integration-3.log`).
 - **Decision to confirm (the lead):** dashboards still reads `users` (internal in the framework)
   through the app's `UserPolicy`, as the 0.1.1 README guides; charts refuses it. Kept (now only
   with tenancy off or a tenant-scoped `users`), because refusing it in a patch would switch off
