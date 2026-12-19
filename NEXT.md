@@ -1,35 +1,67 @@
-# NEXT.md: `feat/dashboards-0.1` (`@strutvane/dashboards` 0.1.0)
+# NEXT.md: `@strutvane/dashboards` (active branch: `fix/0.2.1-widget-isolation`, 0.2.1)
 
-## `fix/0.2.1-widget-isolation` (2026-12-15, agent for the account A coordinator): patch 0.2.1
+Newest branch first. Older sections below are history of earlier branches (0.1.0 → 0.2.0).
+
+## `fix/0.2.1-widget-isolation` (2026-12-15 → 2026-12-19, agents for the account A coordinator): patch 0.2.1, PR #12, not merged
 
 The lead's report: one invalid widget crashed the app at boot; a lazily failing widget took the
 whole layout down (500); `table` accepted unique columns (`groupBy: 'email'` = a PII listing).
+Scope widened on 2026-12-19: parity with `@strutvane/charts` 0.1.2 (`src/server/columns.ts`,
+`handler.ts`, `metric.ts` there).
 
-- **Done:**
+- **Done (first agent, up to faf1b11):**
   - invalid widget (schema-dependent) switched off at boot: absent from the layout, 404 like a
     missing widget, `dashboards.widget_invalid` logged once with `definedAt` (captured stack in
     `stat`/`trend`/`table`), framed stderr report in `APP_ENV=local` (`src/server/report.ts`, in
     `strutvane.allowConsole`); duplicate dashboard names both switched off (provider and handler);
-  - handler isolation: lazy definition error → 404 + logged once; other per-widget failure →
-    omitted from the layout (logged, at most once a minute per widget and error), data 500;
   - `groupBy` refuses unique columns (framework metadata, single-column unique index, per tenant)
     and doubles; long text refused with its reason (never for hidden/secret columns);
   - column parity with the framework: metadata-hidden columns dropped, wider secret-name regex,
-    internal tables refused except `users` (decision to confirm, see the PR);
-  - resolved widgets re-checked when the schema is registered again;
-  - shape mistakes still throw at definition (like charts);
-  - `make:dashboard` stub: commented examples on a Post model (stats on created_at/updated_at,
-    trends per day/week, table by name) that compile and answer when uncommented
-    (`test/content-stub.test.ts`); index guide adds the table (0.2.0's guide still removed on
-    uninstall);
-  - tests: `test/server/{isolation,posts,hardening}.test.ts`, provider and v2-Application boot
-    tests, `test/integration/posts.test.ts` (MySQL 8.4 + PostgreSQL 18, `npm run test:integration`);
-  - README ("Which columns a widget may use", "When a widget is wrong"), changeset (patch).
+    internal tables refused (`metadata().internal`, which already covers the framework's
+    `INTERNAL_TABLES` list and every `team_*` table) except `users`;
+  - resolved widgets re-checked when the schema is registered again; shape mistakes still throw
+    at definition (like charts);
+  - `make:dashboard` stub and index guide show a working table (`test/content-stub.test.ts`);
+  - tests `test/server/{isolation,posts,hardening}.test.ts`, provider and v2-Application boot
+    tests, `test/integration/posts.test.ts` (MySQL 8.4 + PostgreSQL 18);
+  - README, changeset, `changeset version` → 0.2.1.
+- **Done (second agent, 2026-12-19, charts 0.1.2 parity):**
+  - bf7129c: in the handler, a widget that fails its check **for any reason** (definition
+    mistake, or its table missing from the schema) is switched off: 404 exactly like an unknown
+    widget (was 500 for a missing table, which told a real name from a typo); logged **once per
+    schema** (`widget_invalid` / `widget_failed`, a `WeakMap` keyed by `Model.info()` through
+    `widgetSchemaToken` in `define.ts`), not re-checked per request, re-checked on a new schema.
+    A policy that throws still leaves the widget out of the layout and answers 500 for its data
+    (authorization failure, fail closed; same as charts).
+  - bf7129c: `TableData.openKeys?: true` for a string `groupBy`, or related ids that aren't whole
+    numbers/UUIDs (`hasOpenKeys` in `engine.ts`, mirrors charts); cache key gets a generation
+    (`dashboards:v1:g2:…`) so 0.2.0 entries without the marker are never served.
+  - fd67911: test that internal-by-name tables (`personal_access_tokens`, a `team_projects`
+    table not on the list) are refused and switched off in the handler.
+  - tests: signed out, every URL (existing, invalid, failed, unknown widget, unknown dashboard,
+    layout) answers the same 401; once-per-schema logging; `openKeys` on sqlite + PGlite (engine
+    and `__proto__` hardening tests) and in the shared posts check (also run on MySQL/PostgreSQL
+    by `npm run test:integration`).
+  - 00179c5: README ("When a widget is wrong", `openKeys` under Endpoints) and the 0.2.1
+    CHANGELOG entry edited in place (the branch is already versioned 0.2.1; a new changeset would
+    have made it 0.2.2).
+- **Decision to confirm (the lead):** dashboards still reads `users` (internal in the framework)
+  through the app's `UserPolicy`, as the 0.1.1 README guides; charts refuses it. Kept, because
+  refusing it in a patch would switch off existing users widgets. See PR #12.
 - **Not done / known limits:** a composite unique index such as `(email, deleted_at)` is not
   detected (the framework's public metadata reports single-column uniqueness only); dashboards
   has no privacy floor like charts' `minGroupSize` (string groups name every value the actor may
-  read); a lazily failing widget's data answers 500 (not 404) as before.
-- **How to verify:** `npm ci`, `npm run ci`, `npm run test:integration` (Docker).
+  read); the `security-reviewer` / `strutvane-ecosystem-guardian` agents were not run on this diff.
+- **Results (2026-12-19, at 00179c5, Windows, *agent-reported*, run once):** `npm ci` then
+  `npm run ci` through the slot runner: exit 0, **17 files, 255 passed**, type errors none,
+  coverage 98.1 / 94.06 / 99.56 / 99.12, build OK (log
+  `packages/_work/_test-logs/dash021-gate.log`). `npm run test:integration` with
+  `DASHBOARDS_IT_PREFIX=dash021`: exit 0, 1 file, 2 passed (MySQL 8.4 + PostgreSQL 18); no
+  containers or volumes left (log `dash021-integration.log`). The coordinator runs the gate 3x.
+- **Next:** coordinator gate 3x → GitHub CI on PR #12 → the lead decides on `users` → merge
+  (release-enabled `main`: stages 0.2.1) → the lead approves on npm → GitHub Release v0.2.1.
+- **How to verify:** `npm ci`, `npm run ci`, `npm run test:integration` (Docker;
+  `DASHBOARDS_IT_PREFIX` names the containers).
 
 ## `feat/admin-screens`: release-prepared as 0.2.0 (2026-12-13, agent for the account A coordinator)
 

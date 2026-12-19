@@ -12,8 +12,7 @@ Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboard
 
 ## Status
 
-- 0.1.1 is on npm (acceptance fixes of 2026-12-12: no example on `User`, a complete uninstall, README). See `NEXT.md`, `RFC.md` and `RELEASE-READINESS.md`.
-- 0.1 was built against `@strutvane/framework` 0.4.1. 0.2 (RFC-0016 screens, `display`, `chart`) is on `feat/admin-screens`: peer and `strutvane.compat` `^0.5.0`, dev dependency and lockfile on the published framework 0.5.0.
+- 0.2.0 is on npm `latest` (checked 2026-12-19 with `npm view`): RFC-0016 screens, `display`, `chart`; peer and `strutvane.compat` `^0.5.0`. 0.2.1 (widget isolation, charts 0.1.2 parity) is on `fix/0.2.1-widget-isolation`, PR #12. See `NEXT.md`, `RFC.md` and `RELEASE-READINESS.md`.
 
 ## Code map
 
@@ -45,7 +44,8 @@ Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboard
 ## Gotchas
 
 - The 0.4 builder has `count()` but no `SUM`/`GROUP BY`: only `server/engine.ts` should change when push-down lands (RFC "Framework gaps" 1).
-- An invalid widget (schema-dependent) is switched off and reported, never a boot failure (0.2.1, same line as `@strutvane/charts`); shape mistakes still throw in `stat`/`trend`/`table`/`defineDashboard`.
+- An invalid widget (schema-dependent) is switched off and reported, never a boot failure (0.2.1, same line as `@strutvane/charts`); in the handler any failed check is a 404 logged once per schema (`widgetSchemaToken`). Shape mistakes still throw in `stat`/`trend`/`table`/`defineDashboard`.
+- A `table` on a string column (or non-numeric related ids) sets `openKeys: true`: its keys are untrusted text. Bump `CACHE_GENERATION` in `handler.ts` whenever a cached result's shape must not be reused.
 - Test files run one at a time (`fileParallelism: false`): the ORM's connection and schema registry are process-wide.
 - `@ts-expect-error` in `test/types.test-d.ts` must sit on the line that errors (Biome may reflow objects).
 - The installer **never edits app-owned authorization files** (`app/policies/*`; the lead's decision, 2026-12-13). The generated `app/dashboards/index.ts` has no dashboard, only a guide: the skeleton's `UserPolicy` lets nobody list users, so an example on `User` would be empty (J-03). The README shows the `UserPolicy` a developer can write; `test/example.test.ts` runs that exact block and type-checks/boots the generated files from a temp app under `.vitest/`.
