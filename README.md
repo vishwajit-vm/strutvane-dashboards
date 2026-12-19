@@ -118,7 +118,9 @@ A widget is checked twice:
 - **Its shape, where `stat`/`trend`/`table`/`defineDashboard` run** (a bad name, `limit: 500`, an unknown interval, two widgets with one name): it throws a `DashboardsDefinitionError` at import, like a type error, so you see it on the first run or test.
 - **Its columns, against the database schema, at boot.** Columns change with migrations, so a widget that no longer fits its model (a dropped or renamed column, a text column, a unique `groupBy`) **never stops the app from booting**. That widget alone is switched off: it is left out of the layout and answers 404 like a widget that doesn't exist, while the app, the dashboard and every other widget keep working. Two dashboards with the same name are both switched off.
 - **The report:** `dashboards.widget_invalid` (or `dashboards.dashboard_invalid`) at error level in your logs, with the problem and the file and line the widget was defined at. With `APP_ENV=local` it is also printed to the terminal in a frame, with how to fix it. Fix the widget and restart.
-- **At request time**, a widget that can't be checked or authorized (its table isn't migrated yet, its model's policy throws) is left out of the layout with a logged `dashboards.widget_failed`, and its data answers 500. The layout and the other widgets still answer.
+- **At request time** (a handler built without the provider, or a schema registered after boot), a widget that fails its check the same way, or whose table isn't migrated yet, is switched off the same way: left out of the layout and 404 for its data. It is logged once per schema (`dashboards.widget_invalid`, or `dashboards.widget_failed` for a missing table), not on every request, and checked again when the schema changes (watch mode after a migration), so a fix heals it without a restart.
+- **A widget whose model's policy throws** (a policy store that is down) is left out of the layout with a logged `dashboards.widget_failed` (at most once a minute per widget and error), and its data answers 500. Only users who may open the dashboard get that far. The layout and the other widgets still answer.
+- **Signed out**, every dashboards URL answers the same 401, whether the dashboard or widget exists, is switched off or was never defined.
 
 ## Who sees what
 
@@ -142,6 +144,8 @@ Without a PermissionProvider (for example, before `@strutvane/auth` is installed
 | `GET /api/_dashboards` | the dashboards you may open |
 | `GET /api/_dashboards/sales` | the layout: visible widgets, their periods and data URLs |
 | `GET /api/_dashboards/sales/widgets/revenue?period=7d` | one widget's data |
+
+A `table` grouped by a string column answers with `openKeys: true`: its row keys are text stored in your rows (anything a user could type, `<script>` and `__proto__` included). Draw them as text, never as HTML, and look them up with a `Map` or `Object.hasOwn`. The same holds, and the marker is set, for related ids that aren't whole numbers or UUIDs. Enum, boolean and number groups never carry it. `@strutvane/charts` uses the same marker (`meta.openKeys`).
 
 Errors are RFC 9457 problems with stable codes (`validation_failed` with `period_not_allowed`, `payload_too_large`, `rate_limited`, …).
 
