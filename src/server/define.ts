@@ -645,6 +645,26 @@ function pick(
   )
 }
 
+/** The token of a widget whose model has no schema facts yet (not registered, or not a model). */
+const NO_SCHEMA: object = Object.freeze({})
+
+/**
+ * What a widget's check depends on: its model's schema facts (`Model.info()`, the same object
+ * until a schema is registered again), or one shared token when they can't be read. The handler
+ * keys a switched-off widget by it, so a broken widget is re-checked (and logged) once per
+ * schema, not once per request. Same approach as `@strutvane/charts`' `schemaToken`.
+ *
+ * @example
+ * widgetSchemaToken(revenue) === widgetSchemaToken(revenue) // true until registerSchema() runs again
+ */
+export function widgetSchemaToken(widget: Widget): object {
+  try {
+    return asModel(widget.model).info()
+  } catch {
+    return NO_SCHEMA
+  }
+}
+
 /**
  * Check a widget's columns against the model's schema (memoised). Needs the schema registered,
  * so the provider calls it at boot and the handler on first use.

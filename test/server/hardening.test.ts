@@ -159,6 +159,8 @@ describe.each(ENGINES)('stored text as group keys on %s', (engine) => {
       { key: 'hasOwnProperty', value: 1 },
       { key: 'toString', value: 1 },
     ])
+    // The keys are stored text, and the answer says so (like charts' `meta.openKeys`).
+    expect(answer.body['openKeys']).toBe(true)
     // Nothing leaked onto a prototype while grouping.
     expect(Object.hasOwn(Object.prototype, 'value')).toBe(false)
     expect(({} as Record<string, unknown>)['key']).toBeUndefined()

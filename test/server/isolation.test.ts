@@ -5,9 +5,12 @@
  *
  * - A widget that doesn't fit its model (a definition error) answers exactly like a widget that
  *   doesn't exist (401 signed out, 404 signed in), is absent from the layout, and is logged once.
- * - A widget that can't be checked or authorized for another reason (its table isn't in the
- *   schema, its model's policy throws) is left out of the layout with a logged error, and its data
- *   answers a generic 500. The layout and every other widget still answer.
+ * - A widget that can't be checked for another reason (its table isn't in the schema) is
+ *   switched off the same way (404, never a 500 that would tell a real name from a typo), logged
+ *   once per schema as `dashboards.widget_failed`.
+ * - A widget whose model's policy throws is left out of the layout with a logged error, and its
+ *   data answers a generic 500. The layout and every other widget still answer.
+ * - Signed out, every URL answers the same 401, whatever exists.
  * - The layout fails as a whole only when the dashboard's own permission check fails (covered in
  *   `security.test.ts`: a PermissionProvider that throws answers 500, never "allowed").
  */
@@ -121,7 +124,7 @@ describe('a bad widget in the handler', () => {
     expect((await call(handler, '/mixed/widgets/all')).body['value']).toBe(2)
   })
 
-  test('a widget that cannot be checked is left out of the layout (logged) and answers 500 alone', async () => {
+  test('a widget that cannot be checked is switched off like a missing one (404), logged once per schema', async () => {
     const logger = recordingLogger()
     const handler = createDashboardsHandler({
       dashboards: [mixed],
@@ -131,16 +134,45 @@ describe('a bad widget in the handler', () => {
       now: () => NOW,
       rateLimit: false,
     })
-    const layout = await call(handler, '/mixed')
-    expect(layout.status).toBe(200)
-    expect(names(layout.body)).toEqual(['posts', 'all'])
-    const failed = await call(handler, '/mixed/widgets/ghosts')
-    expect(failed.status).toBe(500)
-    expect(JSON.stringify(failed.body)).not.toContain('ghosts')
-    expect(logger.lines.filter((line) => line.startsWith('dashboards.widget_failed'))).toHaveLength(
-      2,
-    )
+    for (let i = 0; i < 3; i++) {
+      const layout = await call(handler, '/mixed')
+      expect(layout.status).toBe(200)
+      expect(names(layout.body)).toEqual(['posts', 'all'])
+      const failed = await call(handler, '/mixed/widgets/ghosts')
+      const unknown = await call(handler, '/mixed/widgets/unknown')
+      expect(failed.status).toBe(404)
+      expect(failed.body).toEqual(unknown.body)
+    }
+    const logged = logger.lines.filter((line) => line.startsWith('dashboards.widget_failed'))
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toContain('"widget":"ghosts"')
+    expect(logged[0]).toContain('isolation.test.ts:')
     expect((await call(handler, '/mixed/widgets/all')).status).toBe(200)
+  })
+
+  test('signed out, every widget URL answers the same 401: existing, invalid, failed, unknown', async () => {
+    const handler = createDashboardsHandler({
+      dashboards: [mixed],
+      permissions: permissions(),
+      policies: testPolicies({ Invoice: OPEN_POLICY, Post: OPEN_POLICY, Ghost: OPEN_POLICY }),
+      logger: recordingLogger(),
+      now: () => NOW,
+      rateLimit: false,
+    })
+    const paths = [
+      '/mixed/widgets/all',
+      '/mixed/widgets/bad',
+      '/mixed/widgets/ghosts',
+      '/mixed/widgets/unknown',
+      '/nope/widgets/all',
+      '/mixed',
+      '/nope',
+    ]
+    const answers = await Promise.all(paths.map((path) => call(handler, path, { actor: null })))
+    for (const answer of answers) {
+      expect(answer.status).toBe(401)
+      expect(answer.body).toEqual(answers[0]?.body)
+    }
   })
 
   test('a policy that throws for one model hides only that model’s widgets', async () => {
@@ -177,7 +209,7 @@ describe('a bad widget in the handler', () => {
     expect(failures.join('\n')).not.toContain('policy store down')
   })
 
-  test('a widget is checked again on every request, so registering its table heals it', async () => {
+  test('registering the missing table heals a switched-off widget without a restart', async () => {
     const handler = createDashboardsHandler({
       dashboards: [mixed],
       permissions: permissions(),
@@ -194,6 +226,26 @@ describe('a bad widget in the handler', () => {
       tables: { ...snapshot.tables, ghosts: { ...invoices, name: 'ghosts' } },
     })
     expect(names((await call(handler, '/mixed')).body)).toEqual(['ghosts', 'posts', 'all'])
+  })
+
+  test('a switched-off widget is not re-checked or re-logged until the schema changes, then once more', async () => {
+    const logger = recordingLogger()
+    const handler = createDashboardsHandler({
+      dashboards: [mixed],
+      permissions: permissions(),
+      policies: testPolicies({ Invoice: OPEN_POLICY, Post: OPEN_POLICY }),
+      logger,
+      now: () => NOW,
+      rateLimit: false,
+    })
+    const invalidLines = (): string[] =>
+      logger.lines.filter((line) => line.startsWith('dashboards.widget_invalid'))
+    for (let i = 0; i < 3; i++) await call(handler, '/mixed/widgets/bad')
+    expect(invalidLines()).toHaveLength(1)
+    // The same schema registered again is a new schema: the widget is checked (and logged) again.
+    registerSchema({ ...snapshot })
+    for (let i = 0; i < 3; i++) await call(handler, '/mixed/widgets/bad')
+    expect(invalidLines()).toHaveLength(2)
   })
 })
 

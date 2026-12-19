@@ -6,6 +6,7 @@
 import type { Connection } from '@strutvane/framework/database'
 import { runWithTenant } from '@strutvane/framework/database'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import type { WidgetColumn } from '../../src/server/columns.ts'
 import {
   type Aggregate,
   avg,
@@ -20,7 +21,7 @@ import {
   trend,
   type Widget,
 } from '../../src/server/define.ts'
-import { computeWidget, PER_BUCKET_COUNT_LIMIT } from '../../src/server/engine.ts'
+import { computeWidget, hasOpenKeys, PER_BUCKET_COUNT_LIMIT } from '../../src/server/engine.ts'
 import { DashboardsProblem } from '../../src/server/problems.ts'
 import type { PeriodSpec, StatData, TableData, TrendData } from '../../src/shared/contract.ts'
 import {
@@ -292,6 +293,8 @@ describe.each(ENGINES)('engine on %s', (engine) => {
         { key: 'sent', value: 1 },
       ])
       expect(data.truncated).toBe(true)
+      // Declared enum values: not untrusted text.
+      expect(data.openKeys).toBeUndefined()
       const byCountry = table({
         name: 'by_country',
         label: 'By country',
@@ -299,7 +302,10 @@ describe.each(ENGINES)('engine on %s', (engine) => {
         aggregate: count(),
         groupBy: 'country',
       })
-      expect(asTable(await run(byCountry)).rows).toEqual([
+      const countries = asTable(await run(byCountry))
+      // A string column: the keys are stored text.
+      expect(countries.openKeys).toBe(true)
+      expect(countries.rows).toEqual([
         { key: 'DE', value: 2 },
         { key: 'FR', value: 1 },
         { key: 'US', value: 1 },
@@ -330,11 +336,22 @@ describe.each(ENGINES)('engine on %s', (engine) => {
         aggregate: count(),
         groupBy: 'customer_id',
       })
-      expect(asTable(await run(customers)).rows).toEqual([
+      const byCustomer = asTable(await run(customers))
+      expect(byCustomer.rows).toEqual([
         { key: '1', value: 2 },
         { key: null, value: 2 },
         { key: '2', value: 1 },
       ])
+      // Whole-number ids: not untrusted text.
+      expect(byCustomer.openKeys).toBeUndefined()
+      const byQuantity = table({
+        name: 'by_quantity',
+        label: 'By quantity',
+        model: Invoice,
+        aggregate: count(),
+        groupBy: 'quantity',
+      })
+      expect(asTable(await run(byQuantity)).openKeys).toBeUndefined()
     })
 
     test('max with NULL-valued groups puts them last', async () => {
@@ -364,5 +381,29 @@ describe.each(ENGINES)('engine on %s', (engine) => {
   test('the other tenant sees only its own rows', async () => {
     const all = stat({ name: 'sum', label: 'Sum', model: Invoice, aggregate: sum('total') })
     expect(asStat(await run(all, undefined, {}, TENANT_B)).value).toBe(1000)
+  })
+})
+
+describe('hasOpenKeys', () => {
+  const column = (role: WidgetColumn['role'], kind: string): WidgetColumn => ({
+    name: 'c',
+    role,
+    kind,
+    scale: 0,
+  })
+  test('string groups always; foreign ids only when a key is not a whole number or UUID', () => {
+    expect(hasOpenKeys(column('label', 'string'), [])).toBe(true)
+    expect(hasOpenKeys(column('category', 'enum'), [{ key: '<b>', value: 1 }])).toBe(false)
+    expect(hasOpenKeys(column('numeric', 'integer'), [{ key: '3', value: 1 }])).toBe(false)
+    const relation = column('relation', 'foreignId')
+    expect(
+      hasOpenKeys(relation, [
+        { key: '12', value: 1 },
+        { key: '0193a0b2-0000-7000-8000-00000000000a', value: 1 },
+        { key: null, value: 1 },
+      ]),
+    ).toBe(false)
+    expect(hasOpenKeys(relation, [{ key: 'acme', value: 1 }])).toBe(true)
+    expect(hasOpenKeys(relation, [{ key: '__proto__', value: 1 }])).toBe(true)
   })
 })

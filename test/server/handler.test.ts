@@ -179,7 +179,7 @@ describe('cache', () => {
     expect(cache.put).toHaveBeenCalledTimes(1)
     expect(cache.put.mock.calls[0]?.[2]).toBe(30)
     const key = [...cache.store.keys()][0] ?? ''
-    expect(key).toMatch(/^dashboards:v1:[0-9a-f]{64}$/)
+    expect(key).toMatch(/^dashboards:v1:g2:[0-9a-f]{64}$/)
     // Poison the entry: a cached answer is what comes back next time.
     cache.store.set(key, JSON.stringify({ ...first.body, value: 999 }))
     expect((await call(handler, '/sales/widgets/revenue')).body['value']).toBe(999)

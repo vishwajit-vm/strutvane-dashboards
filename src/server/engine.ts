@@ -216,14 +216,37 @@ async function computeTable(
   const ranked: TableRow[] = [...groups.entries()]
     .map(([key, acc]) => ({ key, value: resultOf(widget.fn, acc) }))
     .sort(compareRows)
+  const rows = ranked.slice(0, widget.limit)
   return {
     ...base,
     kind: 'table',
     window: info(window),
     groupBy: groupBy.name,
-    rows: ranked.slice(0, widget.limit),
+    rows,
     truncated: ranked.length > widget.limit,
+    ...(hasOpenKeys(groupBy, rows) ? { openKeys: true as const } : {}),
   }
+}
+
+/** A record id as the marker expects one: a whole number or a UUID. */
+const ID_KEY =
+  /^(\d{1,30}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/
+
+/**
+ * Are a table's keys stored values a client must treat as untrusted text (`openKeys`)? Always for
+ * a string `groupBy`. For a foreign id, when any shown key is not a whole number or a UUID: the
+ * ORM reads foreign ids as integers today, but the marker must not depend on that. Enum, boolean
+ * and numeric groups never are (declared values, or numbers written by the engine). Mirrors
+ * `@strutvane/charts`' `hasOpenKeys`.
+ *
+ * @example
+ * hasOpenKeys(nameColumn, rows) // true
+ * hasOpenKeys(authorIdColumn, [{ key: '1', value: 3 }]) // false
+ */
+export function hasOpenKeys(groupBy: WidgetColumn, rows: readonly TableRow[]): boolean {
+  if (groupBy.role === 'label') return true
+  if (groupBy.role !== 'relation') return false
+  return rows.some((row) => row.key !== null && !ID_KEY.test(row.key))
 }
 
 /** Largest value first; `null` values last; ties by key (so results are stable). */

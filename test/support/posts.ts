@@ -233,4 +233,6 @@ export async function expectLeadDashboard(handler: DashboardsHandler): Promise<v
   const byName = (await call(handler, '/content/widgets/by_name', ctx)).body as unknown as TableData
   expect(byName.rows).toEqual(EXPECTED.byName)
   expect(byName.truncated).toBe(false)
+  // Grouped by a string column: the keys are stored text, and the answer says so.
+  expect(byName.openKeys).toBe(true)
 }

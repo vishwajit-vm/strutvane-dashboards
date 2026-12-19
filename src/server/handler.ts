@@ -41,14 +41,22 @@
  * **One bad widget never breaks the others.** The provider leaves invalid widgets out at boot;
  * the handler can still meet one lazily (built without the provider, or before the schema was
  * registered):
- * - a widget whose columns don't fit its model (a {@link DashboardsDefinitionError}) is switched
- *   off: absent from the layout and 404 for its data, exactly like a widget that doesn't exist,
- *   and logged once (`dashboards.widget_invalid`, with where it was defined). It is checked again
- *   on every request, so a schema fix heals it without a restart;
- * - any other failure while checking or authorizing one widget (a schema not registered, a policy
- *   that can't compile) leaves that widget out of the layout, logged (`dashboards.widget_failed`),
- *   and its data answers 500. The layout and every other widget still answer. Only a failure of
- *   the dashboard's own permission check (the PermissionProvider itself) fails the whole layout.
+ * - a widget that fails its check against its model is switched off: absent from the layout and
+ *   404 for its data, exactly like a widget that doesn't exist (a 500 would tell a real name from
+ *   a typo). The reason is logged once per schema: `dashboards.widget_invalid` when its columns
+ *   don't fit (a {@link DashboardsDefinitionError}, with where it was defined),
+ *   `dashboards.widget_failed` for anything else (its table is missing, the schema isn't
+ *   registered). It is checked again when the schema is registered again, so a fix heals it
+ *   without a restart;
+ * - a failure while authorizing one widget (a policy that can't compile, a policy store that is
+ *   down) leaves that widget out of the layout, logged (`dashboards.widget_failed`, at most once a
+ *   minute per widget and error), and its data answers 500 (fail closed; only someone who may
+ *   open the dashboard gets that far). The layout and every other widget still answer. Only a
+ *   failure of the dashboard's own permission check (the PermissionProvider itself) fails the
+ *   whole layout.
+ *
+ * Signed out, every request answers 401 before any dashboard or widget is looked up, so an
+ * existing, a switched-off and an unknown widget can't be told apart.
  *
  * @module
  */
@@ -82,6 +90,7 @@ import {
   type ResolvedWidget,
   resolveWidget,
   type Widget,
+  widgetSchemaToken,
   widgetSource,
 } from './define.ts'
 import { computeWidget, DEFAULT_MAX_ROWS } from './engine.ts'
@@ -302,21 +311,33 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
     })
   }
 
-  /** Widgets already reported as invalid: a broken widget is logged once, not per request. */
-  const reported = new WeakSet<Widget>()
+  /**
+   * The widgets that failed their check, each with the schema it failed on. Until the schema
+   * changes, a request answers from here without re-checking or logging again: the check reads
+   * only the model and the registered schema, so it fails the same way until the schema changes,
+   * and a broken widget costs no more per request than one that doesn't exist.
+   */
+  const failures = new WeakMap<Widget, { readonly schema: object }>()
 
   /**
-   * The widget checked against its model. An invalid one is switched off: logged once and
-   * answered like a widget that doesn't exist (404). Retried on every call, so a widget fixed by
-   * a schema change heals without a restart.
+   * The widget checked against its model. A widget that fails its check, for any reason, is
+   * switched off: left out of the layout and answered exactly like a widget that doesn't exist
+   * (404; a 500 would tell a real widget name from a typo). The reason is logged once per schema:
+   * `dashboards.widget_invalid` for a definition mistake (with where it was defined),
+   * `dashboards.widget_failed` otherwise (its table is missing, say). Re-checked when the schema
+   * is registered again (watch mode after a migration), so a fixed widget heals without a restart.
+   * Signed-out requests never get here (401 first), so they learn nothing about widgets.
    */
   const resolve = (dashboard: Dashboard, widget: Widget): ResolvedWidget => {
+    const schema = widgetSchemaToken(widget)
+    if (failures.get(widget)?.schema === schema) throw new DashboardsProblem('not_found')
     try {
-      return resolveWidget(widget)
+      const resolved = resolveWidget(widget)
+      failures.delete(widget)
+      return resolved
     } catch (error) {
-      if (!(error instanceof DashboardsDefinitionError)) throw error
-      if (!reported.has(widget)) {
-        reported.add(widget)
+      failures.set(widget, { schema })
+      if (error instanceof DashboardsDefinitionError)
         options.logger?.error('dashboards.widget_invalid', {
           dashboard: dashboard.name,
           widget: widget.name,
@@ -324,7 +345,17 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
           error: error.message,
           effect: 'This widget is switched off (left out of the layout, 404) until it is fixed.',
         })
-      }
+      else
+        options.logger?.error('dashboards.widget_failed', {
+          dashboard: dashboard.name,
+          widget: widget.name,
+          definedAt: widgetSource(widget) ?? null,
+          // The check reads the model and the schema only, never rows, so its message holds
+          // table and column names, not stored values.
+          error: describe(error),
+          effect:
+            'This widget is switched off (left out of the layout, 404) until the schema changes.',
+        })
       throw new DashboardsProblem('not_found')
     }
   }
@@ -525,8 +556,15 @@ function cacheKey(
       ]),
     )
     .digest('hex')
-  return `dashboards:v${WIRE_VERSION}:${hash}`
+  return `dashboards:v${WIRE_VERSION}:g${CACHE_GENERATION}:${hash}`
 }
+
+/**
+ * Bumped whenever a result computed by an older release must not be served: 2 = 0.2.1, whose
+ * tables carry `openKeys` (a 0.2.0 entry in a shared store would lack the marker until it
+ * expired).
+ */
+const CACHE_GENERATION = 2
 
 /** The rate-limit and in-flight key of an actor. */
 function actorKeyOf(actor: Actor): string {
@@ -651,6 +689,13 @@ function distinctDashboards(
 /** What is logged about an unexpected failure: its name only (a driver error may quote values). */
 function failure(error: unknown): { readonly error: string } {
   return { error: errorName(error) }
+}
+
+/** A failed widget check for the log: its error's name and message (schema facts only). */
+function describe(error: unknown): { readonly name: string; readonly message: string } {
+  return error instanceof Error
+    ? { name: error.name, message: error.message }
+    : { name: 'Error', message: String(error) }
 }
 
 function errorName(error: unknown): string {
