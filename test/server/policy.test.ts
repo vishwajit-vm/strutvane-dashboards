@@ -222,11 +222,38 @@ describe('class policies decide visibility', () => {
     expect(await answerValue(filtered, '/sales/widgets/invoices')).toBe(0)
   })
 
-  test('a provider with no field rules for a resource (an empty set) adds none; a non-empty one applies', async () => {
+  test('an empty readable-field set means nothing readable: every widget reading a column is hidden', async () => {
+    // What @strutvane/auth answers when every column needs a read role the actor lacks: a sum
+    // grouped by a category must not reveal the masked values.
     const empty = handlerWith(OPEN_POLICY, { readable: [] })
-    expect(await answerValue(empty, '/sales/widgets/revenue')).toBe(10)
+    for (const widget of ['revenue', 'by_status', 'daily']) {
+      expect((await call(empty, `/sales/widgets/${widget}`)).status, widget).toBe(404)
+    }
+    const layout = (await call(empty, '/sales')).body['widgets'] as { name: string }[]
+    // Only the plain count, which reads no column, is left.
+    expect(layout.map((w) => w.name)).toEqual(['invoices'])
     const strict = handlerWith(OPEN_POLICY, { readable: ['status'] })
     expect((await call(strict, '/sales/widgets/revenue')).status).toBe(404)
+    // A provider without filterableFields has no field rules: the class policy decides.
+    const none = handlerWith(OPEN_POLICY, {})
+    expect(await answerValue(none, '/sales/widgets/revenue')).toBe(10)
+  })
+
+  test('a provider answering anything but a set is read as nothing readable (fail closed)', async () => {
+    const odd = {
+      ...permissions(),
+      filterableFields: async () =>
+        ['total', 'status', 'issued_on'] as unknown as ReadonlySet<string>,
+    }
+    const handler = createDashboardsHandler({
+      dashboards: [sales],
+      permissions: odd,
+      policies: testPolicies({ Invoice: OPEN_POLICY }),
+      now: () => NOW,
+      rateLimit: false,
+    })
+    expect((await call(handler, '/sales/widgets/revenue')).status).toBe(404)
+    expect((await call(handler, '/sales/widgets/invoices')).status).toBe(200)
   })
 
   test('a layout asks each permission and policy once (memoised per request)', async () => {

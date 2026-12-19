@@ -12,6 +12,8 @@
   
   `table` refuses a unique `groupBy` column (one row per record would list every value, such as every e-mail address) and doubles, with the reason; long text stays refused and now says why. Columns the framework keeps out of API output are never usable, the secret-name list is wider, and internal tables (flagged internal, on the framework's list such as sessions, tokens and roles, or any `team_*` table) are refused, except `users`, which your `UserPolicy` governs.
   
+  A PermissionProvider's readable fields are read strictly, as in `@strutvane/charts`: an empty set means nothing is readable, so a widget that reads any column is hidden (it was read as "no field rules"). A plain count still shows.
+  
   The `make:dashboard` stub and the `app/dashboards/index.ts` guide show a working table, and `npm run test:integration` checks a dashboard on MySQL 8.4 and PostgreSQL 18.
 
 ## 0.2.0

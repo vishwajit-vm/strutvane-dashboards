@@ -18,9 +18,12 @@
  *      the widget reads, and a record-reading `view` asked per row;
  *    - the **PermissionProvider**: `can(<resource>.viewAny)` or a `viewAny` row filter that is not
  *      FALSE, that row filter ANDed in too, and, when it reports readable fields
- *      (`filterableFields`) for the resource, every column among them. An empty set is read as
- *      "no field rules from this provider" (`@strutvane/auth` 0.4 answers it for resources without
- *      an auth policy); the class policy's readable fields still apply (RFC, open question 5).
+ *      (`filterableFields`) for the resource, every column among them. The set is read strictly,
+ *      as `@strutvane/charts` and the CRUD API read it: an empty set means "nothing readable", so
+ *      a widget reading any column is hidden (`@strutvane/auth` 0.5 answers every readable field,
+ *      also for resources without an auth policy, and an empty set only when none is readable).
+ *      Anything but a set is a provider bug and read as empty (fail closed). A provider without
+ *      `filterableFields` has no field rules; the class policy's readable fields apply either way.
  *    A widget the actor may not see answers 404, the same as one that doesn't exist.
  *
  * These endpoints are answered from the `http.onRequest` hook, before route middleware, so the
@@ -212,11 +215,12 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
           permissions.filterFor(actor, permission, resource),
         ),
       fields: (resource) =>
-        once(`fields|${resource}`, async () =>
-          permissions.filterableFields === undefined
-            ? undefined
-            : permissions.filterableFields(actor, resource),
-        ),
+        once(`fields|${resource}`, async () => {
+          if (permissions.filterableFields === undefined) return undefined
+          const fields: unknown = await permissions.filterableFields(actor, resource)
+          // Anything but a set is a provider bug: nothing readable (fail closed).
+          return fields instanceof Set ? (fields as ReadonlySet<string>) : new Set<string>()
+        }),
       policy: (resolved) =>
         policies === undefined
           ? Promise.resolve(undefined)
@@ -256,13 +260,9 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
     if (!allowed && filter.op === 'false') return undefined
     if (resolved.columns.length > 0) {
       const fields = await ask.fields(resource)
-      // An empty set means "no field rules from this provider" (see the module doc); the class
-      // policy's readable fields were checked above either way.
-      if (
-        fields !== undefined &&
-        fields.size > 0 &&
-        resolved.columns.some((name) => !fields.has(name))
-      )
+      // Strict: an empty set means nothing is readable, so any column read hides the widget (an
+      // empty set must never widen access). The class policy's fields were checked above.
+      if (fields !== undefined && resolved.columns.some((name) => !fields.has(name)))
         return undefined
     }
     return { filter: andFilters(policy.filter, filter), view: policy.view }

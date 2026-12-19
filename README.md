@@ -128,7 +128,7 @@ A widget is checked twice:
 2. A user sees a dashboard only with its `permission` (others get 404, as if it didn't exist).
 3. A user sees a widget only when **both** of these allow it, exactly as for the model's own CRUD API:
    - the model's **policy** (`app/policies/<model>.policy.ts`; a model without one is admins only): `viewAny`, its list scope (`viewScope`) **applied to the numbers**, its readable fields covering every column the widget reads, and a `view(user, record)` asked per row;
-   - your **PermissionProvider**: `<model>.viewAny` (the model's permission name, e.g. `invoice.viewAny` for `class Invoice`), whose row filter also applies to the numbers, and its readable fields when it reports some.
+   - your **PermissionProvider**: `<model>.viewAny` (the model's permission name, e.g. `invoice.viewAny` for `class Invoice`), whose row filter also applies to the numbers, and its readable fields (`filterableFields`) when it implements them: every column the widget reads must be among them, and an empty set means nothing is readable.
 
    So a widget never counts a row, or sums a field, the user couldn't see through the API. A widget the user may not see is absent from the layout and answers 404, like one that doesn't exist.
 4. Every number is computed inside the request's tenant; without a tenant, tenant-scoped widgets answer 403.
