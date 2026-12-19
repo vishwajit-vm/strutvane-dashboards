@@ -12,7 +12,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Application, defineConfig } from '@strutvane/framework'
+import { Application, DatabaseManagerToken, defineConfig } from '@strutvane/framework'
 import {
   type Actor,
   type LogFields,
@@ -23,14 +23,17 @@ import {
 } from '@strutvane/framework/contracts'
 import {
   defineMessages,
+  defineProvider,
   LoggerToken,
   PermissionProviderToken,
+  type Provider,
   ScreenRegistryToken,
 } from '@strutvane/framework/core'
-import { registerSchema } from '@strutvane/framework/database'
+import { configureOrm, Model, registerSchema } from '@strutvane/framework/database'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDashboardsProvider, type DashboardsConfig } from '../src/provider.ts'
 import { clip, dashboardScreen, refreshSeconds } from '../src/screens.ts'
+import type { DashboardModel } from '../src/server/columns.ts'
 import {
   count,
   type Dashboard,
@@ -111,6 +114,10 @@ async function screensApp(
     readonly before?: (app: Application) => void
     /** `APP_ENV` (default `testing`, so the test client may act as an actor). */
     readonly appEnv?: string
+    /** `config/tenancy.ts`, when given. */
+    readonly tenancy?: Readonly<Record<string, unknown>>
+    /** Providers registered before the dashboards provider. */
+    readonly providers?: readonly Provider[]
   } = {},
 ): Promise<ScreensApp> {
   const basePath = mkdtempSync(join(tmpdir(), 'dashboards-screens-'))
@@ -138,8 +145,14 @@ async function screensApp(
       ...(options.config === undefined
         ? {}
         : { dashboards: defineConfig(() => ({ ...options.config })) }),
+      ...(options.tenancy === undefined
+        ? {}
+        : { tenancy: defineConfig(() => ({ ...options.tenancy })) }),
     })
-    .withProviders([createDashboardsProvider({ dashboards: options.dashboards ?? [sales, ops] })])
+    .withProviders([
+      ...(options.providers ?? []),
+      createDashboardsProvider({ dashboards: options.dashboards ?? [sales, ops] }),
+    ])
   if (options.routing !== undefined) builder = builder.withRouting(options.routing)
   const app = builder.create()
   apps.push(app)
@@ -515,6 +528,89 @@ describe('a widget that does not fit its model, in the real Application', () => 
       expect(text).toMatch(/Defined at: test\/screens\.test\.ts:\d+:\d+/)
     } finally {
       printed.mockRestore()
+    }
+  })
+})
+
+describe('tenancy in the real Application decides whether users may be read', () => {
+  const userOptions = {} as const
+  /** The skeleton's users table: shared by every team (`{ global: true }`). */
+  class User extends Model('users' as 'invoices', userOptions) {}
+  const users: DashboardModel = User
+  const people = defineDashboard({
+    name: 'people',
+    label: 'People',
+    permission: 'dashboards.sales',
+    widgets: [stat({ name: 'new_users', label: 'New users', model: users, aggregate: count() })],
+  })
+  const withUsers = () =>
+    registerSchema({
+      ...snapshot,
+      tables: {
+        ...snapshot.tables,
+        users: {
+          name: 'users',
+          global: true,
+          columns: [
+            { name: 'id', kind: 'id', nullable: false },
+            { name: 'created_at', kind: 'timestamp', nullable: true },
+          ],
+          indexes: [],
+        },
+      },
+    })
+  const shared = (logger: ReturnType<typeof memoryLogger>) =>
+    logger.errors.filter(
+      (e) =>
+        e.message === 'dashboards.widget_invalid' &&
+        String(e.fields?.['error']).includes('shared by every tenant'),
+    )
+
+  it('tenancy on in config/tenancy.ts: tenantColumn() is set and users widgets are switched off', async () => {
+    withUsers()
+    try {
+      const { app, logger } = await screensApp({
+        dashboards: [people],
+        tenancy: { enabled: true, column: 'team_id' },
+      })
+      expect(app.make(DatabaseManagerToken).tenantColumn()).toBe('team_id')
+      expect(shared(logger)).toHaveLength(1)
+    } finally {
+      configureOrm({ tenancy: false })
+      registerSchema(snapshot)
+    }
+  })
+
+  it("tenancy turned on with configureOrm in a provider's register(): the same", async () => {
+    withUsers()
+    const tenancyProvider = defineProvider({
+      name: 'test-tenancy',
+      register() {
+        configureOrm({ tenancy: { column: 'team_id' } })
+      },
+    })
+    try {
+      const { app, logger } = await screensApp({
+        dashboards: [people],
+        providers: [tenancyProvider],
+      })
+      expect(app.make(DatabaseManagerToken).tenantColumn()).toBe('team_id')
+      expect(shared(logger)).toHaveLength(1)
+    } finally {
+      configureOrm({ tenancy: false })
+      registerSchema(snapshot)
+    }
+  })
+
+  it('control: tenancy off, users widgets stay on', async () => {
+    withUsers()
+    configureOrm({ tenancy: false })
+    try {
+      const { app, logger } = await screensApp({ dashboards: [people] })
+      expect(app.make(DatabaseManagerToken).tenantColumn()).toBeUndefined()
+      expect(shared(logger)).toEqual([])
+    } finally {
+      registerSchema(snapshot)
     }
   })
 })
