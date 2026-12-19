@@ -3,12 +3,13 @@
  * - parity: every column the framework treats as sensitive (its names and `_<suffix>` endings),
  *   and every secret-like name dashboards' own layer knows, is unusable in every role (sum,
  *   date, groupBy) and never named in a "Usable: …" hint;
- * - internal (framework bookkeeping) tables are refused, whatever the column, except `users`
- *   (read through the app's own UserPolicy);
+ * - internal (framework bookkeeping) tables are refused, whatever the column: flagged in the
+ *   schema, on the framework's list, or any `team_*` table; except `users` (read through the
+ *   app's own UserPolicy);
  * - a table grouped by a string column returns stored text as plain data: `__proto__`,
  *   `constructor` and `toString` are ordinary groups, on every in-process engine.
  */
-import type { Connection } from '@strutvane/framework/database'
+import { type Connection, Model, registerSchema } from '@strutvane/framework/database'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import {
   asModel,
@@ -39,6 +40,7 @@ import {
   SECRET_NAMES,
   Session,
   seedPosts,
+  snapshot,
   TENANT_A,
   testPolicies,
   Vault,
@@ -115,6 +117,92 @@ describe('column rules', () => {
     ).toContain('sessions is an internal table')
     // `users` is the one internal table a dashboard may read: through the app's UserPolicy
     // (test/example.test.ts runs that path end to end).
+  })
+})
+
+// Tables the framework treats as internal by name alone (no `internal` flag in the schema): one
+// on its list, and a `team_*` membership table that is not on it (the prefix rule).
+const teamOptions = {} as const
+class TeamProject extends Model('team_projects' as 'invoices', teamOptions) {}
+const tokenOptions = {} as const
+class AccessToken extends Model('personal_access_tokens' as 'invoices', tokenOptions) {}
+
+describe('internal by name: the framework list and every team_* table', () => {
+  let connection: Connection
+  beforeAll(async () => {
+    connection = await openEngine('sqlite')
+    const columns = [
+      { name: 'id', kind: 'id', nullable: false },
+      { name: 'name', kind: 'string', nullable: true, length: 80 },
+      { name: 'created_at', kind: 'timestamp', nullable: true },
+    ] as const
+    registerSchema({
+      ...snapshot,
+      tables: {
+        ...snapshot.tables,
+        team_projects: { name: 'team_projects', columns: [...columns], indexes: [] },
+        personal_access_tokens: {
+          name: 'personal_access_tokens',
+          columns: [...columns],
+          indexes: [],
+        },
+      },
+    })
+  })
+  afterAll(async () => {
+    registerSchema(snapshot)
+    await connection.close()
+  })
+
+  test('refused at definition check, and switched off (404, logged once) in the handler', async () => {
+    const team: DashboardModel = TeamProject
+    const token: DashboardModel = AccessToken
+    expect(asModel(team).metadata().internal).toBe(true)
+    const byTeam = table({
+      name: 'by_team',
+      label: 'T',
+      model: team,
+      aggregate: count(),
+      groupBy: 'name',
+    })
+    const tokens = stat({ name: 'tokens', label: 'K', model: token, aggregate: count() })
+    expect(refusal(byTeam)).toContain('team_projects is an internal table')
+    expect(refusal(tokens)).toContain('personal_access_tokens is an internal table')
+    const errors: string[] = []
+    const logger = {
+      child: () => logger,
+      trace: () => undefined,
+      debug: () => undefined,
+      info: () => undefined,
+      warn: () => undefined,
+      error: (message: string) => {
+        errors.push(message)
+      },
+      fatal: () => undefined,
+      isLevelEnabled: () => true,
+      flush: async () => undefined,
+    }
+    const handler = createDashboardsHandler({
+      dashboards: [
+        defineDashboard({
+          name: 'internal',
+          label: 'Internal',
+          permission: 'dashboards.internal',
+          widgets: [byTeam, tokens],
+        }),
+      ],
+      permissions: permissions(),
+      policies: testPolicies({ TeamProject: OPEN_POLICY, AccessToken: OPEN_POLICY }),
+      logger,
+      now: () => NOW,
+      rateLimit: false,
+    })
+    for (let i = 0; i < 2; i++) {
+      expect((await call(handler, '/internal')).body['widgets']).toEqual([])
+      expect((await call(handler, '/internal/widgets/by_team')).status).toBe(404)
+      expect((await call(handler, '/internal/widgets/tokens')).status).toBe(404)
+    }
+    expect(errors).toEqual(['dashboards.widget_invalid', 'dashboards.widget_invalid'])
   })
 })
 
