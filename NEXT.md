@@ -45,9 +45,36 @@ Scope widened on 2026-12-19: parity with `@strutvane/charts` 0.1.2 (`src/server/
   - 00179c5: README ("When a widget is wrong", `openKeys` under Endpoints) and the 0.2.1
     CHANGELOG entry edited in place (the branch is already versioned 0.2.1; a new changeset would
     have made it 0.2.2).
+- **Done (second agent, 2026-12-19, after the coordinator's security review of 24d0113: no
+  critical/high; five items, each with a regression test, version stays 0.2.1, CHANGELOG entry
+  edited in place):**
+  1. 22601c4 (medium-low): a PermissionProvider's readable-field set is read strictly: an empty
+     set means nothing readable (it was "no field rules"), anything but a set reads as empty.
+     `test/server/policy.test.ts`. RFC.md open question 5 answered. Charts is not affected:
+     its `src/server/fields.ts:40-49` (`readableFields`) and `:59-66` (`narrowMetric`) are
+     already strict.
+  2. 9cff238 (low): cache keys hold a fingerprint of the resolved definition (table, resource,
+     kind, fn, field, dateField, groupBy, interval, limit, compare, periods) and a content hash of
+     the table's schema facts (per resolved widget, so once per schema; content, not object
+     identity, so processes sharing a store agree). `test/server/handler.test.ts`.
+  3. d7715e6 (low): numeric `groupBy` sets `openKeys` when a shown key fails
+     `/^-?\d+(\.\d+)?$/`. Finding while testing: framework 0.5 already refuses text read from
+     INTEGER and DECIMAL columns on SQLite (TypeError → widget 500), so the marker is defence in
+     depth; the test proves both.
+  4. 68584b3 (low): `users` only when it has a tenant column or tenancy is off; the skeleton's
+     global `users` under tenancy is switched off, and so is an unknown tenancy (handler built
+     without `tenancy`: fail closed). Provider: `DatabaseManagerToken.tenantColumn()`, else
+     `config('tenancy').enabled`, else off. New public options: `createDashboardsHandler({
+     tenancy })`, `resolveWidget(widget, { tenancy })` (`ResolveOptions` exported).
+     `two_factor_*` and `current_team_id` never usable (any table). In a request without a
+     tenant, widgets on tenant tables are left out of the layout (data still 403). README "A
+     dashboard on users". `test/users.test.ts`.
+  5. ef7614c (info): `tenancy_refused` / `widget_failed` from `toProblem` are throttled (once a
+     minute per error name, the layout's throttle shared via `createLogThrottle`).
 - **Decision to confirm (the lead):** dashboards still reads `users` (internal in the framework)
-  through the app's `UserPolicy`, as the 0.1.1 README guides; charts refuses it. Kept, because
-  refusing it in a patch would switch off existing users widgets. See PR #12.
+  through the app's `UserPolicy`, as the 0.1.1 README guides; charts refuses it. Kept (now only
+  with tenancy off or a tenant-scoped `users`), because refusing it in a patch would switch off
+  existing users widgets in single-tenant apps. See PR #12.
 - **Not done / known limits:** a composite unique index such as `(email, deleted_at)` is not
   detected (the framework's public metadata reports single-column uniqueness only); dashboards
   has no privacy floor like charts' `minGroupSize` (string groups name every value the actor may
@@ -58,6 +85,12 @@ Scope widened on 2026-12-19: parity with `@strutvane/charts` 0.1.2 (`src/server/
   `packages/_work/_test-logs/dash021-gate.log`). `npm run test:integration` with
   `DASHBOARDS_IT_PREFIX=dash021`: exit 0, 1 file, 2 passed (MySQL 8.4 + PostgreSQL 18); no
   containers or volumes left (log `dash021-integration.log`). The coordinator runs the gate 3x.
+- **Results after the review fixes (2026-12-19, at ef7614c, Windows, *agent-reported*, run
+  once):** `npm ci` then `npm run ci` through the slot runner: exit 0, **18 files, 266 passed**,
+  type errors none, coverage 98.16 / 94.22 / 99.58 / 99.15, build OK (log
+  `_test-logs/dash021-gate-2.log`). `npm run test:integration` (`DASHBOARDS_IT_PREFIX=dash021`):
+  exit 0, 2 passed on MySQL 8.4 + PostgreSQL 18, nothing left in Docker (log
+  `dash021-integration-2.log`).
 - **Next:** coordinator gate 3x → GitHub CI on PR #12 → the lead decides on `users` → merge
   (release-enabled `main`: stages 0.2.1) → the lead approves on npm → GitHub Release v0.2.1.
 - **How to verify:** `npm ci`, `npm run ci`, `npm run test:integration` (Docker;
