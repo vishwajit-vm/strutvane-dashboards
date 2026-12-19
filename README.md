@@ -145,7 +145,7 @@ Without a PermissionProvider (for example, before `@strutvane/auth` is installed
 | `GET /api/_dashboards/sales` | the layout: visible widgets, their periods and data URLs |
 | `GET /api/_dashboards/sales/widgets/revenue?period=7d` | one widget's data |
 
-A `table` grouped by a string column answers with `openKeys: true`: its row keys are text stored in your rows (anything a user could type, `<script>` and `__proto__` included). Draw them as text, never as HTML, and look them up with a `Map` or `Object.hasOwn`. The same holds, and the marker is set, for related ids that aren't whole numbers or UUIDs. Enum, boolean and number groups never carry it. `@strutvane/charts` uses the same marker (`meta.openKeys`).
+A `table` grouped by a string column answers with `openKeys: true`: its row keys are text stored in your rows (anything a user could type, `<script>` and `__proto__` included). Draw them as text, never as HTML, and look them up with a `Map` or `Object.hasOwn`. The same holds, and the marker is set, for related ids that aren't whole numbers or UUIDs and for numeric groups with a key that isn't a plain number. Enum and boolean groups never carry it. `@strutvane/charts` uses the same marker (`meta.openKeys`).
 
 Errors are RFC 9457 problems with stable codes (`validation_failed` with `period_not_allowed`, `payload_too_large`, `rate_limited`, …).
 

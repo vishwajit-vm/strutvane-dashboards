@@ -4,7 +4,7 @@
  * and the row cap. No SQL mocks: every number comes from the framework's query builder.
  */
 import type { Connection } from '@strutvane/framework/database'
-import { runWithTenant } from '@strutvane/framework/database'
+import { runWithoutTenant, runWithTenant, sql } from '@strutvane/framework/database'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import type { WidgetColumn } from '../../src/server/columns.ts'
 import {
@@ -394,7 +394,18 @@ describe('hasOpenKeys', () => {
   test('string groups always; foreign ids only when a key is not a whole number or UUID', () => {
     expect(hasOpenKeys(column('label', 'string'), [])).toBe(true)
     expect(hasOpenKeys(column('category', 'enum'), [{ key: '<b>', value: 1 }])).toBe(false)
-    expect(hasOpenKeys(column('numeric', 'integer'), [{ key: '3', value: 1 }])).toBe(false)
+    const numeric = column('numeric', 'decimal')
+    expect(
+      hasOpenKeys(numeric, [
+        { key: '3', value: 1 },
+        { key: '-12.50', value: 1 },
+        { key: null, value: 1 },
+      ]),
+    ).toBe(false)
+    // Text that SQLite kept in a numeric column is untrusted, as is anything else not a plain
+    // number.
+    for (const key of ['<b>2</b>', 'abc', '1e+21', '', ' 1', '__proto__'])
+      expect(hasOpenKeys(numeric, [{ key, value: 1 }]), key).toBe(true)
     const relation = column('relation', 'foreignId')
     expect(
       hasOpenKeys(relation, [
@@ -405,5 +416,36 @@ describe('hasOpenKeys', () => {
     ).toBe(false)
     expect(hasOpenKeys(relation, [{ key: 'acme', value: 1 }])).toBe(true)
     expect(hasOpenKeys(relation, [{ key: '__proto__', value: 1 }])).toBe(true)
+  })
+})
+
+describe('numeric group keys on SQLite, which keeps text written into a numeric column', () => {
+  let connection: Connection
+  beforeAll(async () => {
+    connection = await openEngine('sqlite')
+    await clearTables(connection)
+    await seedInvoices(TENANT_A, [
+      { total: '2.50', quantity: 2 },
+      { total: '3.00', quantity: 3 },
+    ])
+  })
+  afterAll(async () => {
+    await connection.close()
+  })
+
+  test('plain numbers carry no marker; stored text never reaches a key as a number', async () => {
+    const group = (groupBy: 'total' | 'quantity') =>
+      table({ name: `by_${groupBy}`, label: 'G', model: Invoice, aggregate: count(), groupBy })
+    expect(asTable(await run(group('total'))).openKeys).toBeUndefined()
+    expect(asTable(await run(group('quantity'))).openKeys).toBeUndefined()
+    await runWithoutTenant('test: text in numeric columns', async () => {
+      await connection.run(sql`UPDATE "invoices" SET "total" = '<b>9</b>' WHERE "total" = 3`)
+      await connection.run(sql`UPDATE "invoices" SET "quantity" = '<b>9</b>' WHERE "quantity" = 3`)
+    })
+    // Framework 0.5 refuses such a value when it reads the row (the widget fails closed: logged,
+    // 500), so it can't be shown as a number. Should a framework ever hand it through, the key
+    // fails the number pattern and the result is marked `openKeys` (see `hasOpenKeys` above).
+    for (const groupBy of ['total', 'quantity'] as const)
+      await expect(run(group(groupBy)), groupBy).rejects.toBeInstanceOf(TypeError)
   })
 })

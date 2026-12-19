@@ -172,10 +172,11 @@ export interface TableData extends ResultBase {
   readonly truncated: boolean
   /**
    * `true` when the row keys are values stored in the rows: a string `groupBy` (anything a user
-   * could type, `__proto__` and `<script>` included), or related ids that are not whole numbers
-   * or UUIDs. Such keys are **untrusted text**: render them as text, never as HTML, and look them
+   * could type, `__proto__` and `<script>` included), related ids that are not whole numbers or
+   * UUIDs, or numeric groups with a key that is not a plain number (SQLite keeps text written into
+   * a numeric column). Such keys are **untrusted text**: render them as text, never as HTML, and look them
    * up with a `Map` or `Object.hasOwn`, never as bare object properties. Absent otherwise
-   * (declared enum/boolean values, numbers, numeric or UUID ids). Optional, so 0.2.0 results still
+   * (declared enum/boolean values, plain numbers, numeric or UUID ids). Optional, so 0.2.0 results still
    * match the type. The same marker as `@strutvane/charts`' `meta.openKeys`.
    */
   readonly openKeys?: true

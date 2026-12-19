@@ -232,21 +232,28 @@ async function computeTable(
 const ID_KEY =
   /^(\d{1,30}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/
 
+/** A number as a numeric group key should read: an optional minus, digits, optional decimals. */
+const NUMBER_KEY = /^-?\d+(\.\d+)?$/
+
 /**
  * Are a table's keys stored values a client must treat as untrusted text (`openKeys`)? Always for
- * a string `groupBy`. For a foreign id, when any shown key is not a whole number or a UUID: the
- * ORM reads foreign ids as integers today, but the marker must not depend on that. Enum, boolean
- * and numeric groups never are (declared values, or numbers written by the engine). Mirrors
- * `@strutvane/charts`' `hasOpenKeys`.
+ * a string `groupBy`. For a foreign id, when any shown key is not a whole number or a UUID; for a
+ * numeric column, when any shown key is not a plain number. The ORM reads both as numbers today,
+ * but SQLite keeps whatever text was written into an INTEGER or DECIMAL column, so the marker must
+ * not depend on the column's declared kind. Enum and boolean groups never are (declared values).
+ * Mirrors `@strutvane/charts`' `hasOpenKeys`.
  *
  * @example
  * hasOpenKeys(nameColumn, rows) // true
  * hasOpenKeys(authorIdColumn, [{ key: '1', value: 3 }]) // false
+ * hasOpenKeys(quantityColumn, [{ key: '<b>2</b>', value: 1 }]) // true
  */
 export function hasOpenKeys(groupBy: WidgetColumn, rows: readonly TableRow[]): boolean {
   if (groupBy.role === 'label') return true
-  if (groupBy.role !== 'relation') return false
-  return rows.some((row) => row.key !== null && !ID_KEY.test(row.key))
+  const pattern =
+    groupBy.role === 'relation' ? ID_KEY : groupBy.role === 'numeric' ? NUMBER_KEY : undefined
+  if (pattern === undefined) return false
+  return rows.some((row) => row.key !== null && !pattern.test(row.key))
 }
 
 /** Largest value first; `null` values last; ties by key (so results are stable). */
