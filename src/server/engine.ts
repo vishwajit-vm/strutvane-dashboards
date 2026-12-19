@@ -216,14 +216,44 @@ async function computeTable(
   const ranked: TableRow[] = [...groups.entries()]
     .map(([key, acc]) => ({ key, value: resultOf(widget.fn, acc) }))
     .sort(compareRows)
+  const rows = ranked.slice(0, widget.limit)
   return {
     ...base,
     kind: 'table',
     window: info(window),
     groupBy: groupBy.name,
-    rows: ranked.slice(0, widget.limit),
+    rows,
     truncated: ranked.length > widget.limit,
+    ...(hasOpenKeys(groupBy, rows) ? { openKeys: true as const } : {}),
   }
+}
+
+/** A record id as the marker expects one: a whole number or a UUID. */
+const ID_KEY =
+  /^(\d{1,30}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/
+
+/** A number as a numeric group key should read: an optional minus, digits, optional decimals. */
+const NUMBER_KEY = /^-?\d+(\.\d+)?$/
+
+/**
+ * Are a table's keys stored values a client must treat as untrusted text (`openKeys`)? Always for
+ * a string `groupBy`. For a foreign id, when any shown key is not a whole number or a UUID; for a
+ * numeric column, when any shown key is not a plain number. The ORM reads both as numbers today,
+ * but SQLite keeps whatever text was written into an INTEGER or DECIMAL column, so the marker must
+ * not depend on the column's declared kind. Enum and boolean groups never are (declared values).
+ * Mirrors `@strutvane/charts`' `hasOpenKeys`.
+ *
+ * @example
+ * hasOpenKeys(nameColumn, rows) // true
+ * hasOpenKeys(authorIdColumn, [{ key: '1', value: 3 }]) // false
+ * hasOpenKeys(quantityColumn, [{ key: '<b>2</b>', value: 1 }]) // true
+ */
+export function hasOpenKeys(groupBy: WidgetColumn, rows: readonly TableRow[]): boolean {
+  if (groupBy.role === 'label') return true
+  const pattern =
+    groupBy.role === 'relation' ? ID_KEY : groupBy.role === 'numeric' ? NUMBER_KEY : undefined
+  if (pattern === undefined) return false
+  return rows.some((row) => row.key !== null && !pattern.test(row.key))
 }
 
 /** Largest value first; `null` values last; ties by key (so results are stable). */
@@ -316,6 +346,12 @@ function read(row: object, name: string): unknown {
   return Object.hasOwn(row, name) ? Reflect.get(row, name) : null
 }
 
+/**
+ * The group of a row's value, as text. For a string column this is stored, untrusted text (it can
+ * be `__proto__` or `constructor`): groups are therefore keyed in a `Map` and returned as
+ * `{ key, value }` rows, never used as object property names, and rows are read with
+ * `Object.hasOwn` ({@link read}), so no stored value can reach a prototype.
+ */
 function groupKey(value: unknown): string | null {
   if (value === null || value === undefined) return null
   if (typeof value === 'boolean') return value ? 'true' : 'false'

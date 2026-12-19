@@ -7,14 +7,25 @@
  * a dashboard, a widget and one of the widget's declared periods, so no request can choose a
  * column, an aggregate or a range the developer didn't declare. There is no way to pass SQL.
  *
- * Checks happen in two steps, both failing loudly with {@link DashboardsDefinitionError}:
- * 1. **at definition** (import time): names, periods, limits and widget shapes;
+ * Checks happen in two steps, both reporting a {@link DashboardsDefinitionError} that says how to
+ * fix the mistake:
+ * 1. **at definition** (where `stat`, `trend`, `table` and `defineDashboard` run, at import): names,
+ *    periods, limits and widget shapes. These **throw**: they are mistakes in the code, which show
+ *    on the very first run or test, the way a type error does;
  * 2. **at resolution** ({@link resolveWidget}, at boot when the schema is registered, or on first
  *    use): the columns exist on the model and have the right role (numeric for sum/avg/min/max,
- *    date for periods and trends, a groupable column for tables), and none is hidden or secret.
+ *    date for periods and trends, a groupable column for tables), none is hidden or secret, and a
+ *    table's `groupBy` is not unique and not long text. These depend on the database schema,
+ *    which changes under the code with every migration, so they are **isolated** instead: the
+ *    provider switches that one widget off (absent from the layout, 404 like a widget that doesn't
+ *    exist) and reports it with the file and line it was defined at ({@link widgetSource}); the
+ *    app, the dashboard and every other widget keep working. `@strutvane/charts` draws the same
+ *    line for its metrics.
  *
  * @module
  */
+import { isAbsolute, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { Permission } from '@strutvane/framework/contracts'
 import { type ColumnOf, ModelBase, type TableName } from '@strutvane/framework/database'
 import type {
@@ -33,7 +44,16 @@ import {
   type Period,
   parsePeriod,
 } from '../shared/period.ts'
-import { asModel, type DashboardModel, type WidgetColumn, widgetColumns } from './columns.ts'
+import {
+  asModel,
+  type DashboardModel,
+  isInternalModel,
+  isSecretName,
+  sharedTableProblem,
+  uniqueColumns,
+  type WidgetColumn,
+  widgetColumns,
+} from './columns.ts'
 
 /** A definition mistake, found at import, boot or first use. The message says how to fix it. */
 export class DashboardsDefinitionError extends Error {
@@ -160,7 +180,12 @@ export interface TrendDefinition<TModel extends DashboardModel> extends WidgetBa
 
 /** The top N groups of one column by the aggregate. */
 export interface TableDefinition<TModel extends DashboardModel> extends WidgetBase<TModel> {
-  /** An enum, boolean, foreign id, number or short string column. */
+  /**
+   * An enum, boolean, foreign id, integer, decimal or short string (varchar) column whose values repeat
+   * (a status, a category, an author's name). Refused, with the reason: a column with a unique
+   * index (every group would be one record, a list of its values rather than a summary), long
+   * text (`text`), and, as everywhere, ids, the tenant column, hidden and secret columns.
+   */
   readonly groupBy: ColumnsOf<TModel>
   /** Rows to return, 1–100. Default 10. */
   readonly limit?: number
@@ -306,6 +331,9 @@ function baseOf<TModel extends DashboardModel>(
     fail(where, 'name must be lowercase letters, digits and _, starting with a letter (max 64).')
   checkText(where, 'label', def.label)
   if (def.description !== undefined) checkText(where, 'description', def.description, 500)
+  // The model is part of the shape: refuse a non-model here even when `resource` is given, so the
+  // schema check at boot only ever meets real models.
+  asModel(def.model)
   const resource = def.resource ?? permissionNameOf(def.model)
   if (!RESOURCE.test(resource))
     fail(where, `resource "${resource}" must be letters, digits, _ and - (max 64).`)
@@ -348,16 +376,19 @@ export function stat<TModel extends DashboardModel>(def: StatDefinition<TModel>)
   const dateField =
     def.dateField === undefined ? undefined : checkColumnName(where, 'dateField', def.dateField)
   const periods = dateField === undefined ? [] : checkPeriods(where, def.periods ?? ['30d'])
-  return Object.freeze({
-    ...base,
-    display: 'stat',
-    dateField,
-    groupBy: undefined,
-    interval: undefined,
-    periods,
-    compare: def.compare === true,
-    limit: 1,
-  })
+  return located(
+    Object.freeze({
+      ...base,
+      display: 'stat',
+      dateField,
+      groupBy: undefined,
+      interval: undefined,
+      periods,
+      compare: def.compare === true,
+      limit: 1,
+    }),
+    stat,
+  )
 }
 
 /**
@@ -386,16 +417,19 @@ export function trend<TModel extends DashboardModel>(def: TrendDefinition<TModel
         `period "${spec}" by ${def.interval} could draw more than ${MAX_BUCKETS} buckets. Use a larger interval or a shorter period.`,
       )
   }
-  return Object.freeze({
-    ...base,
-    display: chart,
-    dateField,
-    groupBy: undefined,
-    interval: def.interval,
-    periods,
-    compare: false,
-    limit: 0,
-  })
+  return located(
+    Object.freeze({
+      ...base,
+      display: chart,
+      dateField,
+      groupBy: undefined,
+      interval: def.interval,
+      periods,
+      compare: false,
+      limit: 0,
+    }),
+    trend,
+  )
 }
 
 /**
@@ -414,16 +448,73 @@ export function table<TModel extends DashboardModel>(def: TableDefinition<TModel
   const dateField =
     def.dateField === undefined ? undefined : checkColumnName(where, 'dateField', def.dateField)
   const periods = dateField === undefined ? [] : checkPeriods(where, def.periods ?? ['30d'])
-  return Object.freeze({
-    ...base,
-    display: 'table',
-    dateField,
-    groupBy,
-    interval: undefined,
-    periods,
-    compare: false,
-    limit: checkWhole(where, 'limit', def.limit ?? 10, 1, MAX_LIMIT),
-  })
+  return located(
+    Object.freeze({
+      ...base,
+      display: 'table',
+      dateField,
+      groupBy,
+      interval: undefined,
+      periods,
+      compare: false,
+      limit: checkWhole(where, 'limit', def.limit ?? 10, 1, MAX_LIMIT),
+    }),
+    table,
+  )
+}
+
+/** Where each widget was defined (`file:line:column`), for boot reports. */
+const definedAt = new WeakMap<Widget, string>()
+
+/** Record where `widget` was defined: the caller of `builder` (`stat`, `trend` or `table`). */
+function located(widget: Widget, builder: (...args: never[]) => unknown): Widget {
+  const source = callerLocation(builder)
+  if (source !== undefined) definedAt.set(widget, source)
+  return widget
+}
+
+/**
+ * Where a widget was defined (`app/dashboards/content.ts:12:5`), for the reports of a widget that
+ * was switched off, or `undefined` when the runtime gave no stack (`Error.stackTraceLimit = 0`).
+ *
+ * @example
+ * widgetSource(revenue) // 'app/dashboards/sales.ts:8:5'
+ */
+export function widgetSource(widget: Widget): string | undefined {
+  return definedAt.get(widget)
+}
+
+/**
+ * The caller of `builder` as `file:line:column`, relative to the working directory when inside
+ * it. Read from a captured stack (V8), never from user input.
+ */
+function callerLocation(builder: (...args: never[]) => unknown): string | undefined {
+  const holder: { stack?: unknown } = {}
+  try {
+    Error.captureStackTrace(holder, builder)
+  } catch {
+    return undefined
+  }
+  // A global Error.prepareStackTrace (some tracing tools) may make the stack anything: a widget
+  // must never fail to define because of it.
+  if (typeof holder.stack !== 'string') return undefined
+  const frame = holder.stack.split('\n')[1]?.trim()
+  if (frame === undefined) return undefined
+  const match = /\(?((?:file:\/\/|\/|[A-Za-z]:[\\/])[^()]*?):(\d+):(\d+)\)?$/.exec(frame)
+  if (match === null) return undefined
+  const [, raw = '', line = '', column = ''] = match
+  let file = raw
+  try {
+    if (raw.startsWith('file://')) file = fileURLToPath(raw)
+  } catch {
+    return undefined
+  }
+  // Relative to the app when inside it; otherwise only the last two path parts, so logs never
+  // carry a home directory or a server's layout.
+  const inside = relative(process.cwd(), file)
+  const outside = inside === '' || inside.startsWith('..') || isAbsolute(inside)
+  const shown = outside ? `…/${file.replaceAll('\\', '/').split('/').slice(-2).join('/')}` : inside
+  return `${shown.replaceAll('\\', '/')}:${line}:${column}`
 }
 
 /**
@@ -491,51 +582,160 @@ export interface ResolvedWidget {
   readonly columns: readonly string[]
 }
 
-const resolvedWidgets = new WeakMap<Widget, ResolvedWidget>()
+/**
+ * Resolved widgets, each with the schema facts it was checked against (`Model.info()`, which the
+ * framework derives once per registered snapshot): a schema registered again (watch mode after a
+ * migration) re-checks every widget, so a column that became hidden or secret stops being usable
+ * without a restart.
+ */
+const resolvedWidgets = new WeakMap<
+  Widget,
+  {
+    readonly schema: object
+    readonly tenancy: boolean | undefined
+    readonly resolved: ResolvedWidget
+  }
+>()
 
+/**
+ * What {@link resolveWidget} needs to know about the app.
+ *
+ * @example
+ * const options: ResolveOptions = { tenancy: true }
+ */
+export interface ResolveOptions {
+  /** Is tenancy on? `undefined` when unknown (then `users` is refused: fail closed). */
+  readonly tenancy?: boolean | undefined
+}
+
+/** Column kinds that are long text: nothing to sum, bucket or group by. */
+const LONG_TEXT_KINDS: ReadonlySet<string> = new Set(['text'])
+
+/**
+ * The column `name` of the widget's model when it can play one of `roles` (and, for a grouping,
+ * isn't unique); otherwise a definition error that says why and lists only the columns that can
+ * (never hidden or secret ones, which are never named).
+ */
 function pick(
   widget: Widget,
+  model: typeof ModelBase,
   columns: ReadonlyMap<string, WidgetColumn>,
   name: string,
   roles: readonly WidgetColumn['role'][],
   what: string,
+  unique?: () => ReadonlySet<string>,
 ): WidgetColumn {
+  // A grouping (`unique` given) never takes a double: its values are near-unique and inexact, so
+  // the framework doesn't group by them either (RFC-0014 groupable kinds).
+  const fits = (c: WidgetColumn): boolean =>
+    roles.includes(c.role) &&
+    (unique === undefined || (c.kind !== 'double' && !unique().has(c.name)))
   const found = columns.get(name)
-  if (found !== undefined && roles.includes(found.role)) return found
-  const fitting = [...columns.values()].filter((c) => roles.includes(c.role)).map((c) => c.name)
+  if (found !== undefined && fits(found)) return found
+  const fitting = [...columns.values()].filter(fits).map((c) => c.name)
+  const usable = `Usable: ${fitting.length === 0 ? '(none)' : fitting.join(', ')}.`
+  const where = `widget "${widget.name}"`
+  if (found !== undefined && roles.includes(found.role) && found.kind === 'double')
+    throw new DashboardsDefinitionError(
+      `${where}: "${name}" is a double (floating point): its values rarely repeat and aren't exact, so it can't be a group. Group by a decimal, an integer or a category. ${usable}`,
+    )
+  if (found !== undefined && roles.includes(found.role))
+    throw new DashboardsDefinitionError(
+      `${where}: "${name}" is unique in ${model.table}, so every group would be one record: a list of its values (every one of them, e.g. every e-mail address), not a summary. Group by a column whose values repeat (a status, a category, a name, a related record). ${usable}`,
+    )
+  // Say why a long-text column is refused. Only for columns dashboards would otherwise show: a
+  // hidden or secret column is never named, not even to say it exists.
+  const schema = found === undefined ? model.info().columns.get(name) : undefined
+  const longText =
+    schema !== undefined &&
+    LONG_TEXT_KINDS.has(schema.kind) &&
+    schema.hidden !== true &&
+    schema.secret !== true &&
+    !model.settings().hidden.has(name) &&
+    !isSecretName(name) &&
+    !model.metadata().fields.some((field) => field.name === name && field.hidden)
+      ? ` "${name}" is long text, which can't be summed, bucketed or grouped.`
+      : ''
   throw new DashboardsDefinitionError(
-    `widget "${widget.name}": "${name}" is not ${what} of ${String(Reflect.get(widget.model, 'table'))}. Usable: ${fitting.length === 0 ? '(none)' : fitting.join(', ')}. Hidden and secret columns are never usable.`,
+    `${where}: "${name}" is not ${what} of ${model.table}.${longText} ${usable} Hidden, secret, id, tenant and long-text columns are never usable.`,
   )
+}
+
+/** The token of a widget whose model has no schema facts yet (not registered, or not a model). */
+const NO_SCHEMA: object = Object.freeze({})
+
+/**
+ * What a widget's check depends on: its model's schema facts (`Model.info()`, the same object
+ * until a schema is registered again), or one shared token when they can't be read. The handler
+ * keys a switched-off widget by it, so a broken widget is re-checked (and logged) once per
+ * schema, not once per request. Same approach as `@strutvane/charts`' `schemaToken`.
+ *
+ * @example
+ * widgetSchemaToken(revenue) === widgetSchemaToken(revenue) // true until registerSchema() runs again
+ */
+export function widgetSchemaToken(widget: Widget): object {
+  try {
+    return asModel(widget.model).info()
+  } catch {
+    return NO_SCHEMA
+  }
 }
 
 /**
  * Check a widget's columns against the model's schema (memoised). Needs the schema registered,
  * so the provider calls it at boot and the handler on first use.
  *
+ * @throws DashboardsDefinitionError when a column is unknown, can't play its role, or is a unique
+ *   or long-text `groupBy`; the message says why and lists only the usable columns. The provider
+ *   and the handler switch such a widget off instead of failing the boot or the dashboard.
+ *
+ * `options.tenancy` says whether the app runs with tenancy on; it decides whether `users` (shared
+ * by every tenant in the skeleton) may be read. Unknown (omitted) fails closed for `users` only.
+ *
  * @example
  * resolveWidget(revenue).field?.kind // 'decimal'
+ * resolveWidget(newUsers, { tenancy: false }) // a widget on `users` in a single-tenant app
  */
-export function resolveWidget(widget: Widget): ResolvedWidget {
+export function resolveWidget(widget: Widget, options: ResolveOptions = {}): ResolvedWidget {
+  const model = asModel(widget.model)
+  const schema = model.info()
+  const tenancy = options.tenancy
   const cached = resolvedWidgets.get(widget)
-  if (cached !== undefined) return cached
-  const columns = widgetColumns(asModel(widget.model))
+  if (cached !== undefined && cached.schema === schema && cached.tenancy === tenancy)
+    return cached.resolved
+  if (isInternalModel(model))
+    throw new DashboardsDefinitionError(
+      `widget "${widget.name}": ${model.table} is an internal table (framework or identity bookkeeping, such as sessions or tokens). Dashboards never read internal tables: use an app table instead.`,
+    )
+  const shared = sharedTableProblem(model, tenancy)
+  if (shared !== undefined)
+    throw new DashboardsDefinitionError(`widget "${widget.name}": ${shared}`)
+  const columns = widgetColumns(model)
+  let unique: ReadonlySet<string> | undefined
+  // Read lazily: only a table needs it, and the metadata is derived from the whole schema.
+  const uniqueOnce = (): ReadonlySet<string> => {
+    unique ??= uniqueColumns(model)
+    return unique
+  }
   const field =
     widget.field === undefined
       ? undefined
-      : pick(widget, columns, widget.field, ['numeric'], 'a numeric column')
+      : pick(widget, model, columns, widget.field, ['numeric'], 'a numeric column')
   const dateField =
     widget.dateField === undefined
       ? undefined
-      : pick(widget, columns, widget.dateField, ['date'], 'a date or timestamp column')
+      : pick(widget, model, columns, widget.dateField, ['date'], 'a date or timestamp column')
   const groupBy =
     widget.groupBy === undefined
       ? undefined
       : pick(
           widget,
+          model,
           columns,
           widget.groupBy,
           ['category', 'relation', 'label', 'numeric'],
-          'a column that can be grouped',
+          'a column that can be grouped (an enum, boolean, foreign id, integer, decimal or short string)',
+          uniqueOnce,
         )
   const names = new Set<string>()
   for (const c of [field, dateField, groupBy]) if (c !== undefined) names.add(c.name)
@@ -546,6 +746,6 @@ export function resolveWidget(widget: Widget): ResolvedWidget {
     groupBy,
     columns: Object.freeze([...names]),
   })
-  resolvedWidgets.set(widget, out)
+  resolvedWidgets.set(widget, { schema, tenancy, resolved: out })
   return out
 }

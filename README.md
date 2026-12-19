@@ -56,6 +56,10 @@ export default class UserPolicy {
 
 That rule applies wherever the `UserPolicy` is checked, not only to dashboards: your own `authorize()` / `allows()` calls, and any users API or screen you add (framework 0.4 generates none: `users` is an internal table). The user must also have the `user.viewAny` permission, which the skeleton's `admin` role has.
 
+**Only without tenancy.** The skeleton's `users` table is shared by every team (`{ global: true }`, no tenant column), so in an app with tenancy on, a count of users would count other teams' people. There, widgets on `User` are switched off like any invalid widget (left out of the layout, 404, logged as `dashboards.widget_invalid` with the reason); count a table whose rows belong to the team instead, such as its members. If your `users` table has a tenant column, its widgets work with tenancy on too. The provider reads whether tenancy is on from the app; a handler you build yourself needs `tenancy: true | false`, or it treats widgets on `users` as unsafe and switches them off. Independently of that, a request that carries a tenant never reads a shared `users`: its widgets are left out of that request's layout and answer 404.
+
+`@strutvane/auth`'s bookkeeping columns are never usable, on `users` or anywhere: the two-factor state (`two_factor_secret`, `two_factor_confirmed_at`, every `two_factor_*`) and `current_team_id`, besides the secrets (`password`, `remember_token`, recovery codes).
+
 `node strut remove dashboards` undoes everything the installer did: the provider and config registrations and the `.env` keys, and it deletes the files it wrote while they are still as written (including the ones 0.1.0 wrote). Files you changed or added (for example from `make:dashboard`) are kept; the ones that import `@strutvane/dashboards` are named, because they no longer compile once the package is gone, so delete them (or their imports) before `npm run typecheck`.
 
 ## Declare a dashboard
@@ -95,7 +99,32 @@ export const sales: Dashboard = defineDashboard({
 - **Periods:** `<n><h|d|w|m|y>`, e.g. `24h`, `30d`, `12w`, `6m`, `1y` (UTC; weeks start on Monday). The first listed is the default.
 - **Formats** (`format`, a hint for the screen; the server never rounds): `number` (default), `currency` (2 decimals, **no currency symbol**: the contract carries no currency code, so name it in the label, e.g. "Revenue (EUR)") and `percent` (a **ratio**: `0.25` is shown as 25 %; a column that stores `25` for 25 % should use `number`).
 - **Charts:** a `trend` is drawn as a line, or as bars with `chart: 'bar'`.
-- **Typed:** column names come from your generated model types, so `sum('totl')` does not compile. Columns are checked again at boot: hidden and secret columns, ids and tenant columns can never be used.
+- **Typed:** column names come from your generated model types, so `sum('totl')` does not compile. Columns are checked again at boot (see below).
+
+### Which columns a widget may use
+
+| Role | Columns |
+|---|---|
+| `sum`/`avg`/`min`/`max` | integer, bigInteger, decimal, double |
+| `dateField` (periods, trend buckets) | date, timestamp |
+| `groupBy` (tables) | enum, boolean, foreign id, integer, decimal, short string (varchar) whose values **repeat**: a status, a category, an author's name (not a double: its values rarely repeat) |
+
+Never usable, in any role: ids, the tenant column, `deleted_at`, long text (`text`), and every column the framework keeps out of API output (`.hidden()`, `.secret()`, the model's `hidden`, and names it treats as secrets such as `password`, `*_token`, `api_key`, `access_key`, `recovery_codes`), plus a broader list of secret-like names (`passcode`, `*_digest`, `*_signing_key`, …). Also never usable: `@strutvane/auth`'s bookkeeping (`two_factor_*`, `current_team_id`). Internal tables (framework and identity bookkeeping such as sessions, tokens, roles and every `team_*` table) can't be read at all, with one exception: `users`, whose access is your own `UserPolicy`, and only while tenancy is off or `users` has a tenant column (see "A dashboard on users"). In a request without a tenant, widgets on tenant tables are left out of the layout (their data would answer 403).
+
+A `table` refuses a **unique** `groupBy` (a column with a unique index, alone or with the tenant column, such as `email`): every group would be one record, so the "table" would list every value (every e-mail address) instead of summarising. Group by a column whose values repeat, or show the records in a list screen.
+
+Grouped values are stored text: they are returned as `{ key, value }` rows and kept apart exactly as stored (`Ada`, `ada` and `Adá` are three groups on every database, even where the collation compares them as equal); a value such as `__proto__` is an ordinary group.
+
+### When a widget is wrong
+
+A widget is checked twice:
+
+- **Its shape, where `stat`/`trend`/`table`/`defineDashboard` run** (a bad name, `limit: 500`, an unknown interval, two widgets with one name): it throws a `DashboardsDefinitionError` at import, like a type error, so you see it on the first run or test.
+- **Its columns, against the database schema, at boot.** Columns change with migrations, so a widget that no longer fits its model (a dropped or renamed column, a text column, a unique `groupBy`) **never stops the app from booting**. That widget alone is switched off: it is left out of the layout and answers 404 like a widget that doesn't exist, while the app, the dashboard and every other widget keep working. Two dashboards with the same name are both switched off.
+- **The report:** `dashboards.widget_invalid` (or `dashboards.dashboard_invalid`) at error level in your logs, with the problem and the file and line the widget was defined at. With `APP_ENV=local` it is also printed to the terminal in a frame, with how to fix it. Fix the widget and restart.
+- **At request time** (a handler built without the provider, or a schema registered after boot), a widget that fails its check the same way, or whose table isn't migrated yet, is switched off the same way: left out of the layout and 404 for its data. It is logged once per schema (`dashboards.widget_invalid`, or `dashboards.widget_failed` for a missing table), not on every request, and checked again when the schema changes (watch mode after a migration), so a fix heals it without a restart.
+- **A widget whose model's policy throws** (a policy store that is down) is left out of the layout with a logged `dashboards.widget_failed` (at most once a minute per widget and error), and its data answers 500. Only users who may open the dashboard get that far. The layout and the other widgets still answer.
+- **Signed out**, every dashboards URL answers the same 401, whether the dashboard or widget exists, is switched off or was never defined.
 
 ## Who sees what
 
@@ -103,7 +132,7 @@ export const sales: Dashboard = defineDashboard({
 2. A user sees a dashboard only with its `permission` (others get 404, as if it didn't exist).
 3. A user sees a widget only when **both** of these allow it, exactly as for the model's own CRUD API:
    - the model's **policy** (`app/policies/<model>.policy.ts`; a model without one is admins only): `viewAny`, its list scope (`viewScope`) **applied to the numbers**, its readable fields covering every column the widget reads, and a `view(user, record)` asked per row;
-   - your **PermissionProvider**: `<model>.viewAny` (the model's permission name, e.g. `invoice.viewAny` for `class Invoice`), whose row filter also applies to the numbers, and its readable fields when it reports some.
+   - your **PermissionProvider**: `<model>.viewAny` (the model's permission name, e.g. `invoice.viewAny` for `class Invoice`), whose row filter also applies to the numbers, and its readable fields (`filterableFields`) when it implements them: every column the widget reads must be among them, and an empty set means nothing is readable.
 
    So a widget never counts a row, or sums a field, the user couldn't see through the API. A widget the user may not see is absent from the layout and answers 404, like one that doesn't exist.
 4. Every number is computed inside the request's tenant; without a tenant, tenant-scoped widgets answer 403.
@@ -119,6 +148,8 @@ Without a PermissionProvider (for example, before `@strutvane/auth` is installed
 | `GET /api/_dashboards` | the dashboards you may open |
 | `GET /api/_dashboards/sales` | the layout: visible widgets, their periods and data URLs |
 | `GET /api/_dashboards/sales/widgets/revenue?period=7d` | one widget's data |
+
+A `table` grouped by a string column answers with `openKeys: true`: its row keys are text stored in your rows (anything a user could type, `<script>` and `__proto__` included). Draw them as text, never as HTML, and look them up with a `Map` or `Object.hasOwn`. The same holds, and the marker is set, for related ids that aren't whole numbers or UUIDs and for numeric groups with a key that isn't a plain number. Enum and boolean groups never carry it. `@strutvane/charts` uses the same marker (`meta.openKeys`).
 
 Errors are RFC 9457 problems with stable codes (`validation_failed` with `period_not_allowed`, `payload_too_large`, `rate_limited`, …).
 

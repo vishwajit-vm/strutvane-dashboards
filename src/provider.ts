@@ -28,16 +28,37 @@
  * Failure scenarios:
  * - **no `config/dashboards.ts`:** the defaults;
  * - **an invalid or unknown setting:** the boot fails naming it (a typo must never loosen limits);
- * - **a widget naming an unusable column:** the boot fails with the usable columns
- *   (`DashboardsDefinitionError`) when the schema is registered; otherwise its first request
- *   answers 500 and logs why;
- * - **two dashboards with one name, a screen path another page has (`screen_path_conflict`: move
- *   `uiPath`), or a dashboard name too long for a screen id:** the boot fails, saying how to fix it;
+ * - **a widget that doesn't fit its model** (a column that is missing, of the wrong kind, hidden,
+ *   secret, long text, or a unique `groupBy`): **that widget is switched off and the app boots.**
+ *   It is absent from the layout and answers exactly like a widget that doesn't exist (404), so
+ *   names can't be probed; the dashboard and every other widget keep working. The reason is logged
+ *   once as `dashboards.widget_invalid` (error level) with the file and line the widget was
+ *   defined at, and in `APP_ENV=local` it is also printed to the terminal, framed, with how to
+ *   fix it. Why not fail the boot: columns change with every migration, so a dashboard must never
+ *   be able to take a whole app down (the 0.2.0 behaviour). Mistakes in a widget's *shape* (a bad
+ *   name, `limit: 500`, an unknown interval) still throw where `stat`/`trend`/`table`/
+ *   `defineDashboard` run, like a type error, because they show on the very first run. This is the
+ *   line `@strutvane/charts` draws for its metrics;
+ * - **a widget on `users` in an app with tenancy on** (the skeleton's `users` is shared by every
+ *   team, `{ global: true }`): switched off and reported the same way, because its numbers would
+ *   cover other tenants' people; allowed when tenancy is off or `users` has a tenant column.
+ *   Whether tenancy is on comes from the app's database manager, else `config('tenancy')`;
+ * - **a widget whose model's schema isn't registered yet** (some test setups): checked on its
+ *   first request instead; if it fails then, only that widget fails (see the handler);
+ * - **two dashboards with one name:** both are switched off (which one was meant can't be known)
+ *   and reported the same way;
+ * - **a screen path another page has (`screen_path_conflict`: move `uiPath`), or a dashboard name
+ *   too long for a screen id:** the boot fails, saying how to fix it;
  * - **an icon that isn't an icon name:** the screen has no icon, and boot warns once.
  *
  * @module
  */
-import { CacheManagerToken, denyAllPermissions, PolicyRegistryToken } from '@strutvane/framework'
+import {
+  CacheManagerToken,
+  DatabaseManagerToken,
+  denyAllPermissions,
+  PolicyRegistryToken,
+} from '@strutvane/framework'
 import {
   HTTP_HOOKS,
   type HttpRequestHookPayload,
@@ -57,10 +78,11 @@ import {
 } from '@strutvane/framework/core'
 import { registerDashboardScreens } from './screens.ts'
 import {
-  checkDashboards,
   type Dashboard,
   DashboardsDefinitionError,
   resolveWidget,
+  type Widget,
+  widgetSource,
 } from './server/define.ts'
 import { DEFAULT_MAX_ROWS } from './server/engine.ts'
 import {
@@ -70,6 +92,7 @@ import {
 } from './server/handler.ts'
 import { DEFAULT_MAX_CONCURRENT, DEFAULT_RATE_LIMIT, DEFAULT_TIMEOUT_MS } from './server/limiter.ts'
 import type { DashboardsPolicies } from './server/policy.ts'
+import { printBootReport } from './server/report.ts'
 import { DEFAULT_BASE_PATH } from './shared/contract.ts'
 import { DASHBOARDS_MESSAGES_EN } from './shared/messages.ts'
 
@@ -167,12 +190,16 @@ export function createDashboardsProvider(options: DashboardsProviderOptions = {}
       const logger = app.container.has(LoggerToken)
         ? app.make(LoggerToken).child({ component: 'dashboards' })
         : undefined
-      const dashboards =
-        options.dashboards ?? (app.container.has(DashboardsToken) ? app.make(DashboardsToken) : [])
-      checkDashboards(dashboards)
-      checkWidgets(dashboards, logger)
+      const tenancy = tenancyOf(app)
+      const dashboards = usableDashboards(
+        options.dashboards ?? (app.container.has(DashboardsToken) ? app.make(DashboardsToken) : []),
+        logger,
+        isLocal(app),
+        tenancy,
+      )
       const handler = createDashboardsHandler({
         dashboards,
+        tenancy,
         permissions: permissionsFor(app, logger),
         ...policiesFor(app, logger),
         basePath: cfg.path ?? DEFAULT_BASE_PATH,
@@ -209,23 +236,155 @@ export function createDashboardsProvider(options: DashboardsProviderOptions = {}
 }
 
 /**
- * Resolve every widget now so a misconfigured one fails the boot. A widget whose model schema
- * isn't registered yet (some test setups) is checked on its first request instead.
+ * The dashboards to serve: every widget checked against its model now, and the invalid ones left
+ * out (fail closed for that widget only) and reported (see the module docs). Dashboards sharing a
+ * name are all left out: which one was meant can't be known. A widget whose model's schema isn't
+ * registered yet (some test setups) is kept and checked on its first request instead.
  */
-function checkWidgets(dashboards: readonly Dashboard[], logger: Logger | undefined): void {
+function usableDashboards(
+  dashboards: readonly Dashboard[],
+  logger: Logger | undefined,
+  local: boolean,
+  tenancy: boolean,
+): Dashboard[] {
+  const named = new Map<string, number>()
   for (const dashboard of dashboards)
-    for (const widget of dashboard.widgets) {
-      try {
-        resolveWidget(widget)
-      } catch (error) {
-        if (error instanceof DashboardsDefinitionError) throw error
-        logger?.debug('dashboards.widget_check_deferred', {
-          dashboard: dashboard.name,
-          widget: widget.name,
-          reason: error instanceof Error ? error.message : String(error),
-        })
+    named.set(dashboard.name, (named.get(dashboard.name) ?? 0) + 1)
+  const usable: Dashboard[] = []
+  const duplicatesReported = new Set<string>()
+  for (const dashboard of dashboards) {
+    const times = named.get(dashboard.name) ?? 0
+    if (times > 1) {
+      if (!duplicatesReported.has(dashboard.name)) {
+        duplicatesReported.add(dashboard.name)
+        report(
+          {
+            event: 'dashboards.dashboard_invalid',
+            subject: `dashboard "${dashboard.name}"`,
+            fields: { dashboard: dashboard.name },
+            problem: `${times} dashboards are named "${dashboard.name}". Names must be unique: rename all but one.`,
+            source: undefined,
+            effect: DASHBOARD_OFF,
+          },
+          logger,
+          local,
+        )
       }
+      continue
     }
+    const widgets = dashboard.widgets.filter((widget) =>
+      widgetFits(dashboard, widget, logger, local, tenancy),
+    )
+    usable.push(
+      widgets.length === dashboard.widgets.length
+        ? dashboard
+        : Object.freeze({ ...dashboard, widgets: Object.freeze(widgets) }),
+    )
+  }
+  return usable
+}
+
+/** Does `widget` fit its model? An invalid one is reported here; a deferred one is kept. */
+function widgetFits(
+  dashboard: Dashboard,
+  widget: Widget,
+  logger: Logger | undefined,
+  local: boolean,
+  tenancy: boolean,
+): boolean {
+  try {
+    resolveWidget(widget, { tenancy })
+    return true
+  } catch (error) {
+    if (error instanceof DashboardsDefinitionError) {
+      report(
+        {
+          event: 'dashboards.widget_invalid',
+          subject: `widget "${widget.name}" of dashboard "${dashboard.name}"`,
+          fields: { dashboard: dashboard.name, widget: widget.name },
+          problem: error.message,
+          source: widgetSource(widget),
+          effect: WIDGET_OFF,
+        },
+        logger,
+        local,
+      )
+      return false
+    }
+    logger?.debug('dashboards.widget_check_deferred', {
+      dashboard: dashboard.name,
+      widget: widget.name,
+      reason: error instanceof Error ? error.message : String(error),
+    })
+    return true
+  }
+}
+
+const WIDGET_OFF =
+  'This widget is switched off: it is left out of the layout and answers 404 like a widget that does not exist. The app, the dashboard and every other widget keep working.'
+
+const DASHBOARD_OFF =
+  'These dashboards are switched off: they answer 404 like a dashboard that does not exist and have no screen. The app and every other dashboard keep working.'
+
+/** One thing switched off at boot, as it is reported. */
+interface Switched {
+  readonly event: 'dashboards.widget_invalid' | 'dashboards.dashboard_invalid'
+  /** `widget "x" of dashboard "y"`, for the terminal report. */
+  readonly subject: string
+  readonly fields: Readonly<Record<string, string>>
+  readonly problem: string
+  /** Where it was defined (`file:line:column`), when known. */
+  readonly source: string | undefined
+  readonly effect: string
+}
+
+/** Log a switched-off widget or dashboard (error level), and in local development print it, framed. */
+function report(item: Switched, logger: Logger | undefined, local: boolean): void {
+  logger?.error(item.event, {
+    ...item.fields,
+    definedAt: item.source ?? null,
+    error: item.problem,
+    effect: item.effect,
+  })
+  if (local)
+    printBootReport([
+      `@strutvane/dashboards: ${item.subject} is invalid and has been switched off.`,
+      '',
+      `  Problem:    ${item.problem}`,
+      `  Defined at: ${item.source ?? 'app/dashboards/ (wherever it is defined)'}`,
+      `  Effect:     ${item.effect}`,
+      '  Fix:        change it as the problem says (or remove it), then restart the app.',
+    ])
+}
+
+/**
+ * Is the app running with `APP_ENV=local`? The v2 Application knows its environment (from `.env`
+ * and the process); an app without it (the core `createApp`) is read from the process.
+ */
+function isLocal(app: object): boolean {
+  try {
+    const environment: unknown = Reflect.get(app, 'environment')
+    if (typeof environment === 'string') return environment === 'local'
+  } catch {
+    // An Application that can't read its environment yet: fall back to the process.
+  }
+  return process.env['APP_ENV'] === 'local'
+}
+
+/**
+ * Does the app run with tenancy on? Its database manager says so (`tenantColumn()`); an app
+ * without one (the core `createApp`) is read from `config('tenancy').enabled`; with neither,
+ * tenancy is off, the framework's default (`config/tenancy.ts` turns it on). Decides whether
+ * widgets on `users`, which every tenant shares, may answer.
+ *
+ * @example
+ * tenancyOf(app) // false in a single-tenant app
+ */
+function tenancyOf(app: Pick<Application, 'container' | 'make' | 'settings'>): boolean {
+  if (app.container.has(DatabaseManagerToken))
+    return app.make(DatabaseManagerToken).tenantColumn() !== undefined
+  const tenancy: unknown = Reflect.get(app.settings, 'tenancy')
+  return typeof tenancy === 'object' && tenancy !== null && Reflect.get(tenancy, 'enabled') === true
 }
 
 /** The app's PermissionProvider, or deny-all with a warning (fail closed, every environment). */

@@ -1,5 +1,21 @@
 # @strutvane/dashboards
 
+## 0.2.1
+
+### Patch Changes
+
+- ddbcac9: One widget that doesn't fit its model no longer stops the app. A widget whose columns don't match the schema (a missing or renamed column, long text, a unique `groupBy`) is switched off at boot: it is left out of the layout and answers 404 like a widget that doesn't exist, while the app, the dashboard and the other widgets keep working. It is logged once as `dashboards.widget_invalid` with the file and line it was defined at, and with `APP_ENV=local` also printed to the terminal with how to fix it. Two dashboards with the same name are both switched off. Shape mistakes (a bad name or limit) still throw where the widget is defined.
+  
+  At request time, a widget that fails its check for any reason (its columns, or a table that isn't migrated) is switched off the same way (404, never a 500 that would tell a real name from a typo) and logged once per schema, not once per request; a new schema re-checks it, so a fix heals without a restart. A widget whose model's policy throws is left out of the layout with a logged error and its data answers 500; the layout and the other widgets still answer. Repeated 403 (no tenant) and 500 answers are logged at most once a minute per dashboard, widget and error (and actor, for a refused tenancy), with the number left out in the next line (`suppressed`), on a monotonic clock; a missing tenant condition (`TenantScopeMissingError`) is logged every time. Signed out, every dashboards URL answers the same 401.
+  
+  A `table` grouped by a string column (or by related ids that aren't whole numbers or UUIDs, or by a numeric column with a key that isn't a plain number) answers with `openKeys: true`: its keys are stored text, to be drawn as text and looked up with a `Map`, as in `@strutvane/charts`. Cached 0.2.0 results are not reused (they lack the marker). Cache keys also hold a fingerprint of the widget's definition and its table's schema, so a widget redefined under the same name, or a migration, never gets an old result.
+  
+  `table` refuses a unique `groupBy` column (one row per record would list every value, such as every e-mail address) and doubles, with the reason; long text stays refused and now says why. Columns the framework keeps out of API output are never usable, the secret-name list is wider, and internal tables (flagged internal, on the framework's list such as sessions, tokens and roles, or any `team_*` table) are refused, except `users`, which your `UserPolicy` governs, and only while tenancy is off or `users` has a tenant column: the skeleton's `users` is shared by every team, so with tenancy on its widgets are switched off. A request that carries a tenant never reads it either, whatever tenancy the handler was told. `@strutvane/auth`'s bookkeeping columns (`two_factor_*`, `current_team_id`) are never usable. In a request without a tenant, widgets on tenant tables are left out of the layout instead of answering 403. A handler built without the provider takes a new `tenancy` option (and `resolveWidget` a matching `{ tenancy }`).
+  
+  A PermissionProvider's readable fields are read strictly, as in `@strutvane/charts`: an empty set means nothing is readable, so a widget that reads any column is hidden (it was read as "no field rules"). A plain count still shows.
+  
+  The `make:dashboard` stub and the `app/dashboards/index.ts` guide show a working table, and `npm run test:integration` checks a dashboard on MySQL 8.4 and PostgreSQL 18.
+
 ## 0.2.0
 
 ### Minor Changes

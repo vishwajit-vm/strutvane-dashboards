@@ -2,10 +2,15 @@
  * The HTTP endpoints: listing, layout, widget data, parameters, errors, caching and limits.
  * Attack-style tests (tenancy, authorization bypass, injection, DoS) are in `security.test.ts`.
  */
-import type { Connection } from '@strutvane/framework/database'
+import type { Policy } from '@strutvane/framework'
+import {
+  type Connection,
+  registerSchema,
+  TenantScopeMissingError,
+} from '@strutvane/framework/database'
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
-import { defineDashboard, stat, sum } from '../../src/server/define.ts'
-import { createDashboardsHandler } from '../../src/server/handler.ts'
+import { count, defineDashboard, stat, sum } from '../../src/server/define.ts'
+import { createDashboardsHandler, createLogThrottle } from '../../src/server/handler.ts'
 import { DASHBOARDS_PROBLEM_CODES } from '../../src/server/problems.ts'
 import { formatMessage } from '../../src/shared/messages.ts'
 import {
@@ -17,6 +22,7 @@ import {
   openEngine,
   permissions,
   seedInvoices,
+  snapshot,
   TENANT_A,
   testPolicies,
 } from '../support/fixture.ts'
@@ -179,7 +185,7 @@ describe('cache', () => {
     expect(cache.put).toHaveBeenCalledTimes(1)
     expect(cache.put.mock.calls[0]?.[2]).toBe(30)
     const key = [...cache.store.keys()][0] ?? ''
-    expect(key).toMatch(/^dashboards:v1:[0-9a-f]{64}$/)
+    expect(key).toMatch(/^dashboards:v1:g2:[0-9a-f]{64}$/)
     // Poison the entry: a cached answer is what comes back next time.
     cache.store.set(key, JSON.stringify({ ...first.body, value: 999 }))
     expect((await call(handler, '/sales/widgets/revenue')).body['value']).toBe(999)
@@ -187,6 +193,60 @@ describe('cache', () => {
     const other = await call(handler, '/sales/widgets/revenue', { actor: OTHER })
     expect(other.body['value']).toBe(25)
     expect(cache.store.size).toBe(2)
+  })
+
+  test('a widget redefined under the same name, or a schema change, never gets the old entry', async () => {
+    // Two deployments sharing one cache store: the same dashboard and widget name, defined
+    // differently. Each must compute its own result.
+    const cache = memoryCache()
+    const deploy = (widget: ReturnType<typeof stat>) =>
+      createDashboardsHandler({
+        dashboards: [
+          defineDashboard({
+            name: 'sales',
+            label: 'Sales',
+            permission: 'dashboards.sales',
+            widgets: [widget],
+          }),
+        ],
+        permissions: permissions(),
+        policies: testPolicies({ Invoice: OPEN_POLICY }),
+        cache,
+        now: () => NOW,
+        rateLimit: false,
+      })
+    const before = deploy(
+      stat({ name: 'kpi', label: 'K', model: Invoice, aggregate: sum('total') }),
+    )
+    const after = deploy(stat({ name: 'kpi', label: 'K', model: Invoice, aggregate: count() }))
+    expect((await call(before, '/sales/widgets/kpi')).body['value']).toBe(65)
+    const counted = await call(after, '/sales/widgets/kpi')
+    expect(counted.body['fn']).toBe('count')
+    expect(counted.body['value']).toBe(3)
+    expect(cache.store.size).toBe(2)
+    // The same definition again shares its entry (the key is stable across handlers).
+    const again = deploy(stat({ name: 'kpi', label: 'K', model: Invoice, aggregate: sum('total') }))
+    await call(again, '/sales/widgets/kpi')
+    expect(cache.store.size).toBe(2)
+    // A schema change (a migration added a column) is a new key too.
+    const invoices = snapshot.tables['invoices']
+    if (invoices === undefined) throw new Error('fixture changed')
+    try {
+      registerSchema({
+        ...snapshot,
+        tables: {
+          ...snapshot.tables,
+          invoices: {
+            ...invoices,
+            columns: [...invoices.columns, { name: 'region', kind: 'string', nullable: true }],
+          },
+        },
+      })
+      await call(again, '/sales/widgets/kpi')
+      expect(cache.store.size).toBe(3)
+    } finally {
+      registerSchema(snapshot)
+    }
   })
 
   test('a broken or foreign cache entry is ignored, and a failing cache never breaks the widget', async () => {
@@ -221,7 +281,7 @@ describe('cache', () => {
 })
 
 describe('failures', () => {
-  test('a widget whose column is unusable answers 500 and logs it', async () => {
+  test('a widget whose column is unusable is switched off: 404 like a missing widget, logged once', async () => {
     const errors: string[] = []
     const broken = defineDashboard({
       name: 'broken',
@@ -238,9 +298,107 @@ describe('failures', () => {
       logger: quietLogger([], errors),
     })
     const answer = await call(handler, '/broken/widgets/bad')
-    expect(answer.status).toBe(500)
-    expect(answer.body['detail']).toBe('The widget could not be computed. The error was logged.')
-    expect(errors).toEqual(['dashboards.widget_failed'])
+    expect(answer.status).toBe(404)
+    expect(answer.body).toEqual((await call(handler, '/broken/widgets/missing')).body)
+    expect((await call(handler, '/broken')).body['widgets']).toEqual([])
+    expect(errors).toEqual(['dashboards.widget_invalid'])
+  })
+
+  test('repeated refusals and failures are logged once a minute per key, then with the count left out', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    try {
+      const warnings: { message: string; fields: Record<string, unknown> }[] = []
+      const errors: { message: string; fields: Record<string, unknown> }[] = []
+      const logger = fieldLogger(warnings, errors)
+      const tenantless = createDashboardsHandler({
+        dashboards: [sales],
+        permissions: permissions(),
+        policies: testPolicies({ Invoice: OPEN_POLICY }),
+        logger,
+        rateLimit: false,
+      })
+      const noTenant = { tenantId: undefined }
+      // A tenant table without a tenant: 403 on every request, one warning a minute per
+      // dashboard, widget and actor, naming them.
+      for (let i = 0; i < 5; i++)
+        expect((await call(tenantless, '/sales/widgets/invoices', noTenant)).status).toBe(403)
+      expect(warnings).toEqual([
+        {
+          message: 'dashboards.tenancy_refused',
+          fields: {
+            dashboard: 'sales',
+            widget: 'invoices',
+            error: 'TenantRequiredError',
+            actor: 'user:7',
+          },
+        },
+      ])
+      // Another actor and another widget are other keys.
+      await call(tenantless, '/sales/widgets/invoices', { ...noTenant, actor: OTHER })
+      await call(tenantless, '/sales/widgets/revenue', noTenant)
+      expect(warnings.map((w) => [w.fields['actor'], w.fields['widget']])).toEqual([
+        ['user:7', 'invoices'],
+        ['user:8', 'invoices'],
+        ['user:7', 'revenue'],
+      ])
+      // A broken PermissionProvider: 500 on every request, one error line a minute.
+      const broken = createDashboardsHandler({
+        dashboards: [sales],
+        permissions: permissions({ broken: true }),
+        logger,
+        rateLimit: false,
+      })
+      for (let i = 0; i < 5; i++) expect((await call(broken, '/sales')).status).toBe(500)
+      expect(errors.map((e) => e.message)).toEqual(['dashboards.widget_failed'])
+      vi.advanceTimersByTime(61_000)
+      await call(tenantless, '/sales/widgets/invoices', noTenant)
+      await call(broken, '/sales')
+      // The next line counts what was left out.
+      expect(warnings.at(-1)?.fields['suppressed']).toBe(4)
+      expect(errors.at(-1)?.fields['suppressed']).toBe(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('a scoping bug (TenantScopeMissingError) is logged every time, never throttled', async () => {
+    const warnings: { message: string; fields: Record<string, unknown> }[] = []
+    const scopeBug = {
+      viewAny: () => true,
+      viewScope: () => {
+        throw new TenantScopeMissingError('invoices', 'test: a join without the tenant condition')
+      },
+    } as unknown as Policy<unknown>
+    const handler = createDashboardsHandler({
+      dashboards: [sales],
+      permissions: permissions(),
+      policies: testPolicies({ Invoice: scopeBug }),
+      logger: fieldLogger(warnings, []),
+      rateLimit: false,
+    })
+    for (let i = 0; i < 3; i++)
+      expect((await call(handler, '/sales/widgets/invoices')).status).toBe(403)
+    expect(warnings).toHaveLength(3)
+    expect(warnings[0]?.fields).toMatchObject({
+      dashboard: 'sales',
+      widget: 'invoices',
+      error: 'TenantScopeMissingError',
+    })
+  })
+
+  test('the throttle uses a monotonic clock, and a clock that goes back logs at once', () => {
+    let now = 1_000_000
+    const quiet = createLogThrottle(() => now)
+    expect(quiet('k')).toBe(0)
+    now += 10
+    expect(quiet('k')).toBeUndefined()
+    now -= 5_000
+    expect(quiet('k')).toBe(1)
+    // Keys are independent, and the default clock is performance.now().
+    expect(quiet('other')).toBe(0)
+    const real = createLogThrottle()
+    expect(real('k')).toBe(0)
+    expect(real('k')).toBeUndefined()
   })
 
   test('the clock defaults to now', async () => {
@@ -265,6 +423,28 @@ function quietLogger(warnings: string[], errors: string[] = []) {
     },
     error: (message: string) => {
       errors.push(message)
+    },
+    fatal: () => undefined,
+    isLevelEnabled: () => true,
+    flush: async () => undefined,
+  }
+  return logger
+}
+
+function fieldLogger(
+  warnings: { message: string; fields: Record<string, unknown> }[],
+  errors: { message: string; fields: Record<string, unknown> }[],
+) {
+  const logger = {
+    child: () => logger,
+    trace: () => undefined,
+    debug: () => undefined,
+    info: () => undefined,
+    warn: (message: string, fields?: Record<string, unknown>) => {
+      warnings.push({ message, fields: fields ?? {} })
+    },
+    error: (message: string, fields?: Record<string, unknown>) => {
+      errors.push({ message, fields: fields ?? {} })
     },
     fatal: () => undefined,
     isLevelEnabled: () => true,

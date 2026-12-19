@@ -1,4 +1,121 @@
-# NEXT.md: `feat/dashboards-0.1` (`@strutvane/dashboards` 0.1.0)
+# NEXT.md: `@strutvane/dashboards` (active branch: `fix/0.2.1-widget-isolation`, 0.2.1)
+
+Newest branch first. Older sections below are history of earlier branches (0.1.0 → 0.2.0).
+
+## `fix/0.2.1-widget-isolation` (2026-12-15 → 2026-12-19, agents for the account A coordinator): patch 0.2.1, PR #12, not merged
+
+The lead's report: one invalid widget crashed the app at boot; a lazily failing widget took the
+whole layout down (500); `table` accepted unique columns (`groupBy: 'email'` = a PII listing).
+Scope widened on 2026-12-19: parity with `@strutvane/charts` 0.1.2 (`src/server/columns.ts`,
+`handler.ts`, `metric.ts` there).
+
+- **Done (first agent, up to faf1b11):**
+  - invalid widget (schema-dependent) switched off at boot: absent from the layout, 404 like a
+    missing widget, `dashboards.widget_invalid` logged once with `definedAt` (captured stack in
+    `stat`/`trend`/`table`), framed stderr report in `APP_ENV=local` (`src/server/report.ts`, in
+    `strutvane.allowConsole`); duplicate dashboard names both switched off (provider and handler);
+  - `groupBy` refuses unique columns (framework metadata, single-column unique index, per tenant)
+    and doubles; long text refused with its reason (never for hidden/secret columns);
+  - column parity with the framework: metadata-hidden columns dropped, wider secret-name regex,
+    internal tables refused (`metadata().internal`, which already covers the framework's
+    `INTERNAL_TABLES` list and every `team_*` table) except `users`;
+  - resolved widgets re-checked when the schema is registered again; shape mistakes still throw
+    at definition (like charts);
+  - `make:dashboard` stub and index guide show a working table (`test/content-stub.test.ts`);
+  - tests `test/server/{isolation,posts,hardening}.test.ts`, provider and v2-Application boot
+    tests, `test/integration/posts.test.ts` (MySQL 8.4 + PostgreSQL 18);
+  - README, changeset, `changeset version` → 0.2.1.
+- **Done (second agent, 2026-12-19, charts 0.1.2 parity):**
+  - bf7129c: in the handler, a widget that fails its check **for any reason** (definition
+    mistake, or its table missing from the schema) is switched off: 404 exactly like an unknown
+    widget (was 500 for a missing table, which told a real name from a typo); logged **once per
+    schema** (`widget_invalid` / `widget_failed`, a `WeakMap` keyed by `Model.info()` through
+    `widgetSchemaToken` in `define.ts`), not re-checked per request, re-checked on a new schema.
+    A policy that throws still leaves the widget out of the layout and answers 500 for its data
+    (authorization failure, fail closed; same as charts).
+  - bf7129c: `TableData.openKeys?: true` for a string `groupBy`, or related ids that aren't whole
+    numbers/UUIDs (`hasOpenKeys` in `engine.ts`, mirrors charts); cache key gets a generation
+    (`dashboards:v1:g2:…`) so 0.2.0 entries without the marker are never served.
+  - fd67911: test that internal-by-name tables (`personal_access_tokens`, a `team_projects`
+    table not on the list) are refused and switched off in the handler.
+  - tests: signed out, every URL (existing, invalid, failed, unknown widget, unknown dashboard,
+    layout) answers the same 401; once-per-schema logging; `openKeys` on sqlite + PGlite (engine
+    and `__proto__` hardening tests) and in the shared posts check (also run on MySQL/PostgreSQL
+    by `npm run test:integration`).
+  - 00179c5: README ("When a widget is wrong", `openKeys` under Endpoints) and the 0.2.1
+    CHANGELOG entry edited in place (the branch is already versioned 0.2.1; a new changeset would
+    have made it 0.2.2).
+- **Done (second agent, 2026-12-19, after the coordinator's security review of 24d0113: no
+  critical/high; five items, each with a regression test, version stays 0.2.1, CHANGELOG entry
+  edited in place):**
+  1. 22601c4 (medium-low): a PermissionProvider's readable-field set is read strictly: an empty
+     set means nothing readable (it was "no field rules"), anything but a set reads as empty.
+     `test/server/policy.test.ts`. RFC.md open question 5 answered. Charts is not affected:
+     its `src/server/fields.ts:40-49` (`readableFields`) and `:59-66` (`narrowMetric`) are
+     already strict.
+  2. 9cff238 (low): cache keys hold a fingerprint of the resolved definition (table, resource,
+     kind, fn, field, dateField, groupBy, interval, limit, compare, periods) and a content hash of
+     the table's schema facts (per resolved widget, so once per schema; content, not object
+     identity, so processes sharing a store agree). `test/server/handler.test.ts`.
+  3. d7715e6 (low): numeric `groupBy` sets `openKeys` when a shown key fails
+     `/^-?\d+(\.\d+)?$/`. Finding while testing: framework 0.5 already refuses text read from
+     INTEGER and DECIMAL columns on SQLite (TypeError → widget 500), so the marker is defence in
+     depth; the test proves both.
+  4. 68584b3 (low): `users` only when it has a tenant column or tenancy is off; the skeleton's
+     global `users` under tenancy is switched off, and so is an unknown tenancy (handler built
+     without `tenancy`: fail closed). Provider: `DatabaseManagerToken.tenantColumn()`, else
+     `config('tenancy').enabled`, else off. New public options: `createDashboardsHandler({
+     tenancy })`, `resolveWidget(widget, { tenancy })` (`ResolveOptions` exported).
+     `two_factor_*` and `current_team_id` never usable (any table). In a request without a
+     tenant, widgets on tenant tables are left out of the layout (data still 403). README "A
+     dashboard on users". `test/users.test.ts`.
+  5. ef7614c (info): `tenancy_refused` / `widget_failed` from `toProblem` are throttled (once a
+     minute per error name, the layout's throttle shared via `createLogThrottle`).
+- **Done (second agent, 2026-12-19/20, after the follow-up review: all five fixes confirmed;
+  four more, version stays 0.2.1, CHANGELOG entry edited in place):**
+  - e4654d6 L1: request-time guard in the handler (`guardShared`), independent of how tenancy
+    was detected: a request with a tenant and a shared `users` (`sharedTableProblem(model, true)`)
+    → 404, left out of the layout, `widget_invalid` logged once per widget. Test in
+    `test/users.test.ts` (handler told `tenancy: false`, request with a tenant).
+  - e4654d6 L2: `toProblem` moved into the handler; throttle keys and log fields carry dashboard,
+    widget (names that exist only) and error, plus the actor key for `tenancy_refused`; the next
+    logged line has `suppressed: n`; `TenantScopeMissingError` is never throttled; at most 1000
+    keys per throttle (oldest dropped). Tests in `test/server/handler.test.ts`.
+  - e4654d6 I1: `createLogThrottle` uses `performance.now()`; a negative difference logs at once
+    (unit test with an injected clock).
+  - b7615f5 I2: `test/screens.test.ts` boots a real v2 Application with tenancy on via
+    `config('tenancy')` and via `configureOrm` in a provider's `register()`: `tenantColumn()` is
+    `'team_id'` and the `users` widget is switched off; a control with tenancy off keeps it.
+  - Existing `test/users.test.ts` cases now send no tenant where they model a single-tenant app.
+  - Results (2026-12-20, at b7615f5, Windows, *agent-reported*, run once): `npm ci` then
+    `npm run ci` via the slot runner: exit 0, **18 files, 272 passed**, type errors none,
+    coverage 98 / 93.75 / 99.58 / 99.01, build OK (`_test-logs/dash021-gate-3.log`);
+    `npm run test:integration` (`dash021`): exit 0, 2 passed, Docker clean
+    (`dash021-integration-3.log`).
+- **Decision to confirm (the lead):** dashboards still reads `users` (internal in the framework)
+  through the app's `UserPolicy`, as the 0.1.1 README guides; charts refuses it. Kept (now only
+  with tenancy off or a tenant-scoped `users`), because refusing it in a patch would switch off
+  existing users widgets in single-tenant apps. See PR #12.
+- **Not done / known limits:** a composite unique index such as `(email, deleted_at)` is not
+  detected (the framework's public metadata reports single-column uniqueness only); dashboards
+  has no privacy floor like charts' `minGroupSize` (string groups name every value the actor may
+  read); the `security-reviewer` / `strutvane-ecosystem-guardian` agents were not run on this diff.
+- **Results (2026-12-19, at 00179c5, Windows, *agent-reported*, run once):** `npm ci` then
+  `npm run ci` through the slot runner: exit 0, **17 files, 255 passed**, type errors none,
+  coverage 98.1 / 94.06 / 99.56 / 99.12, build OK (log
+  `packages/_work/_test-logs/dash021-gate.log`). `npm run test:integration` with
+  `DASHBOARDS_IT_PREFIX=dash021`: exit 0, 1 file, 2 passed (MySQL 8.4 + PostgreSQL 18); no
+  containers or volumes left (log `dash021-integration.log`). The coordinator runs the gate 3x.
+- **Results after the review fixes (2026-12-19, at ef7614c, Windows, *agent-reported*, run
+  once):** `npm ci` then `npm run ci` through the slot runner: exit 0, **18 files, 266 passed**,
+  type errors none, coverage 98.16 / 94.22 / 99.58 / 99.15, build OK (log
+  `_test-logs/dash021-gate-2.log`). `npm run test:integration` (`DASHBOARDS_IT_PREFIX=dash021`):
+  exit 0, 2 passed on MySQL 8.4 + PostgreSQL 18, nothing left in Docker (log
+  `dash021-integration-2.log`).
+- **Next:** coordinator gate 3x → GitHub CI on PR #12 → the lead decides on `users` → merge
+  (release-enabled `main`: stages 0.2.1) → the lead approves on npm → GitHub Release v0.2.1.
+- **How to verify:** `npm ci`, `npm run ci`, `npm run test:integration` (Docker;
+  `DASHBOARDS_IT_PREFIX` names the containers).
 
 ## `feat/admin-screens`: release-prepared as 0.2.0 (2026-12-13, agent for the account A coordinator)
 

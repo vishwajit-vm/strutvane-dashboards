@@ -12,8 +12,7 @@ Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboard
 
 ## Status
 
-- 0.1.1 is on npm (acceptance fixes of 2026-12-12: no example on `User`, a complete uninstall, README). See `NEXT.md`, `RFC.md` and `RELEASE-READINESS.md`.
-- 0.1 was built against `@strutvane/framework` 0.4.1. 0.2 (RFC-0016 screens, `display`, `chart`) is on `feat/admin-screens`: peer and `strutvane.compat` `^0.5.0`, dev dependency and lockfile on the published framework 0.5.0.
+- 0.2.0 is on npm `latest` (checked 2026-12-19 with `npm view`): RFC-0016 screens, `display`, `chart`; peer and `strutvane.compat` `^0.5.0`. 0.2.1 (widget isolation, charts 0.1.2 parity) is on `fix/0.2.1-widget-isolation`, PR #12. See `NEXT.md`, `RFC.md` and `RELEASE-READINESS.md`.
 
 ## Code map
 
@@ -23,26 +22,30 @@ Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboard
 | `src/shared/period.ts` | UTC periods, windows and buckets |
 | `src/shared/messages.ts` | The message catalog (RFC-0003) |
 | `src/server/define.ts` | `defineDashboard`, widget builders, aggregate helpers, definition and schema checks |
-| `src/server/columns.ts` | Which columns a widget may use (never ids, tenant, hidden, secret) |
+| `src/server/columns.ts` | Which columns a widget may use (never ids, tenant, hidden per `Model.metadata()`, secret-named, auth bookkeeping `two_factor_*`/`current_team_id`, long text); unique columns; internal tables (except `users`, and that only with tenancy off or a tenant column) |
 | `src/server/engine.ts` | The aggregate engine (builder only; COUNT push-down, bounded rows otherwise) |
 | `src/server/numbers.ts` | Exact accumulation (scaled bigints for decimals) |
 | `src/server/handler.ts` | Endpoints, access checks (class policy AND PermissionProvider), per-request memo, cache keys, error mapping |
 | `src/server/policy.ts` | Class-policy access as the CRUD API applies it (viewAny, list scope, readable fields, per-row view) |
 | `src/server/limiter.ts` | Per-actor rate limit (every endpoint), per-request time budget, concurrency, per-actor in-flight cap, coalescing |
 | `src/server/problems.ts` | RFC 9457 problems |
+| `src/server/report.ts` | The only `console` use (`strutvane.allowConsole`): the framed `APP_ENV=local` report of a switched-off widget |
 | `src/provider.ts` | Provider: config, `http.onRequest` (`dashboards.serve`), screens (navigation only as the pre-0.5 fallback), `DashboardsToken` |
 | `src/screens.ts` | One RFC-0016 `widget-grid` screen per dashboard (catalog-key labels with fallbacks) |
 | `src/installer.ts`, `src/install/patch.ts` | `node strut add dashboards` (`install:dashboards` from framework 0.5) |
 | `src/commands.ts` | `node strut make:dashboard` |
-| `test/` | Real engines (node:sqlite, PGlite), attack-style tests, type-level tests (`*.test-d.ts`) |
+| `test/` | Real engines (node:sqlite, PGlite), attack-style tests, type-level tests (`*.test-d.ts`); `test/integration/` real MySQL 8.4 / PostgreSQL 18 containers (`npm run test:integration`, not in `npm run ci`) |
 
 ## Commands
 
 - `npm run ci`: Biome → tsc → Vitest with coverage (90/90/85/90) → tsdown. No Docker needed.
+- `npm run test:integration`: Docker; containers named `${DASHBOARDS_IT_PREFIX:-sv-dashboards-it}-*`, removed afterwards.
 
 ## Gotchas
 
 - The 0.4 builder has `count()` but no `SUM`/`GROUP BY`: only `server/engine.ts` should change when push-down lands (RFC "Framework gaps" 1).
+- An invalid widget (schema-dependent) is switched off and reported, never a boot failure (0.2.1, same line as `@strutvane/charts`); in the handler any failed check is a 404 logged once per schema (`widgetSchemaToken`). Shape mistakes still throw in `stat`/`trend`/`table`/`defineDashboard`.
+- A `table` on a string column (or non-numeric related ids) sets `openKeys: true`: its keys are untrusted text. Bump `CACHE_GENERATION` in `handler.ts` whenever a cached result's shape must not be reused.
 - Test files run one at a time (`fileParallelism: false`): the ORM's connection and schema registry are process-wide.
 - `@ts-expect-error` in `test/types.test-d.ts` must sit on the line that errors (Biome may reflow objects).
 - The installer **never edits app-owned authorization files** (`app/policies/*`; the lead's decision, 2026-12-13). The generated `app/dashboards/index.ts` has no dashboard, only a guide: the skeleton's `UserPolicy` lets nobody list users, so an example on `User` would be empty (J-03). The README shows the `UserPolicy` a developer can write; `test/example.test.ts` runs that exact block and type-checks/boots the generated files from a temp app under `.vitest/`.

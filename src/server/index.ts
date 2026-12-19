@@ -18,6 +18,7 @@ export {
   max,
   min,
   type ResolvedWidget,
+  type ResolveOptions,
   resolveWidget,
   type StatDefinition,
   stat,

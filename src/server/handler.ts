@@ -18,9 +18,12 @@
  *      the widget reads, and a record-reading `view` asked per row;
  *    - the **PermissionProvider**: `can(<resource>.viewAny)` or a `viewAny` row filter that is not
  *      FALSE, that row filter ANDed in too, and, when it reports readable fields
- *      (`filterableFields`) for the resource, every column among them. An empty set is read as
- *      "no field rules from this provider" (`@strutvane/auth` 0.4 answers it for resources without
- *      an auth policy); the class policy's readable fields still apply (RFC, open question 5).
+ *      (`filterableFields`) for the resource, every column among them. The set is read strictly,
+ *      as `@strutvane/charts` and the CRUD API read it: an empty set means "nothing readable", so
+ *      a widget reading any column is hidden (`@strutvane/auth` 0.5 answers every readable field,
+ *      also for resources without an auth policy, and an empty set only when none is readable).
+ *      Anything but a set is a provider bug and read as empty (fail closed). A provider without
+ *      `filterableFields` has no field rules; the class policy's readable fields apply either way.
  *    A widget the actor may not see answers 404, the same as one that doesn't exist.
  *
  * These endpoints are answered from the `http.onRequest` hook, before route middleware, so the
@@ -37,6 +40,32 @@
  * slow request (access checks and cache included) or a client that went away → 503; a tenancy
  * error or a policy that can't compile → 403/500 (fail closed) with a log line; a PermissionProvider
  * that throws → 500, logged, never "allowed".
+ *
+ * **One bad widget never breaks the others.** The provider leaves invalid widgets out at boot;
+ * the handler can still meet one lazily (built without the provider, or before the schema was
+ * registered):
+ * - a widget that fails its check against its model is switched off: absent from the layout and
+ *   404 for its data, exactly like a widget that doesn't exist (a 500 would tell a real name from
+ *   a typo). The reason is logged once per schema: `dashboards.widget_invalid` when its columns
+ *   don't fit (a {@link DashboardsDefinitionError}, with where it was defined),
+ *   `dashboards.widget_failed` for anything else (its table is missing, the schema isn't
+ *   registered). It is checked again when the schema is registered again, so a fix heals it
+ *   without a restart;
+ * - a failure while authorizing one widget (a policy that can't compile, a policy store that is
+ *   down) leaves that widget out of the layout, logged (`dashboards.widget_failed`, at most once a
+ *   minute per widget and error), and its data answers 500 (fail closed; only someone who may
+ *   open the dashboard gets that far). The layout and every other widget still answer. Only a
+ *   failure of the dashboard's own permission check (the PermissionProvider itself) fails the
+ *   whole layout.
+ *
+ * Signed out, every request answers 401 before any dashboard or widget is looked up, so an
+ * existing, a switched-off and an unknown widget can't be told apart.
+ *
+ * A request that carries a tenant never reads a table every tenant shares (`users` without a
+ * tenant column): such a widget is switched off for that request (404, left out of the layout),
+ * whatever `tenancy` the handler was given. Repeated failures are logged at most once a minute
+ * per dashboard, widget and error (and actor, for a refused tenancy), the next line counting the
+ * ones left out; a `TenantScopeMissingError` is logged every time.
  *
  * @module
  */
@@ -64,12 +93,15 @@ import {
   type WidgetSummary,
 } from '../shared/contract.ts'
 import { DASHBOARDS_MESSAGES_EN, type MessageCatalog } from '../shared/messages.ts'
+import { asModel, sharedTableProblem } from './columns.ts'
 import {
   type Dashboard,
   DashboardsDefinitionError,
   type ResolvedWidget,
   resolveWidget,
   type Widget,
+  widgetSchemaToken,
+  widgetSource,
 } from './define.ts'
 import { computeWidget, DEFAULT_MAX_ROWS } from './engine.ts'
 import {
@@ -122,6 +154,12 @@ export interface DashboardsHandlerOptions {
   readonly now?: () => Date
   /** Messages over the English catalog (translations). */
   readonly messages?: MessageCatalog
+  /**
+   * Does the app run with tenancy on? Decides whether widgets on `users` (shared by every tenant
+   * in the skeleton) may answer: only when tenancy is off, or `users` has a tenant column. Omitted
+   * means unknown, and such widgets are switched off (fail closed). The provider passes it.
+   */
+  readonly tenancy?: boolean
 }
 
 /** The handler the provider plugs into `http.onRequest`. */
@@ -149,7 +187,8 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
   const catalog = { ...DASHBOARDS_MESSAGES_EN, ...options.messages }
   const permissions = options.permissions
   const policies = options.policies
-  const byName = new Map(options.dashboards.map((d) => [d.name, d]))
+  const dashboards = distinctDashboards(options.dashboards, options.logger)
+  const byName = new Map(dashboards.map((d) => [d.name, d]))
   const cacheTtl = options.cacheTtl ?? DEFAULT_CACHE_TTL
   const maxRows = options.maxRows ?? DEFAULT_MAX_ROWS
   const now = options.now ?? (() => new Date())
@@ -189,11 +228,12 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
           permissions.filterFor(actor, permission, resource),
         ),
       fields: (resource) =>
-        once(`fields|${resource}`, async () =>
-          permissions.filterableFields === undefined
-            ? undefined
-            : permissions.filterableFields(actor, resource),
-        ),
+        once(`fields|${resource}`, async () => {
+          if (permissions.filterableFields === undefined) return undefined
+          const fields: unknown = await permissions.filterableFields(actor, resource)
+          // Anything but a set is a provider bug: nothing readable (fail closed).
+          return fields instanceof Set ? (fields as ReadonlySet<string>) : new Set<string>()
+        }),
       policy: (resolved) =>
         policies === undefined
           ? Promise.resolve(undefined)
@@ -233,13 +273,9 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
     if (!allowed && filter.op === 'false') return undefined
     if (resolved.columns.length > 0) {
       const fields = await ask.fields(resource)
-      // An empty set means "no field rules from this provider" (see the module doc); the class
-      // policy's readable fields were checked above either way.
-      if (
-        fields !== undefined &&
-        fields.size > 0 &&
-        resolved.columns.some((name) => !fields.has(name))
-      )
+      // Strict: an empty set means nothing is readable, so any column read hides the widget (an
+      // empty set must never widen access). The class policy's fields were checked above.
+      if (fields !== undefined && resolved.columns.some((name) => !fields.has(name)))
         return undefined
     }
     return { filter: andFilters(policy.filter, filter), view: policy.view }
@@ -261,18 +297,186 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
 
   const list = async (ask: Decisions): Promise<DashboardList> => {
     const visible: DashboardSummary[] = []
-    for (const dashboard of options.dashboards)
+    for (const dashboard of dashboards)
       if (await ask.can(dashboard.permission)) visible.push(summary(dashboard))
     visible.sort((a, b) => a.order - b.order || (a.label < b.label ? -1 : 1))
     return { version: WIRE_VERSION, dashboards: visible }
   }
 
-  const layout = async (ask: Decisions, name: string): Promise<DashboardView> => {
+  /**
+   * When each (widget, error) left out of a layout was last logged: an outage (a policy store
+   * down) would otherwise log every affected widget on every layout request. Logged again at most
+   * once a minute per widget and error name.
+   */
+  const layoutFailures = new WeakMap<Widget, LogThrottle>()
+  const layoutFailure = (dashboard: Dashboard, widget: Widget, error: unknown): void => {
+    const { error: name } = failure(error)
+    const seen = layoutFailures.get(widget) ?? createLogThrottle()
+    layoutFailures.set(widget, seen)
+    const suppressed = seen(name)
+    if (suppressed === undefined) return
+    options.logger?.error('dashboards.widget_failed', {
+      dashboard: dashboard.name,
+      widget: widget.name,
+      error: name,
+      ...(suppressed > 0 ? { suppressed } : {}),
+    })
+  }
+
+  /** Repeated failures answered by {@link toProblem} are logged at most once a minute each. */
+  const quiet = createLogThrottle()
+
+  /**
+   * Map any error to a problem; unexpected ones are logged and answered 500 (fail closed).
+   *
+   * Logging: a refused tenancy (`TenantRequiredError`: a tenant table without a tenant) is a
+   * client or configuration mistake that repeats on every request, so it is logged once a minute
+   * per dashboard, widget, actor and error, and the next line says how many were left out
+   * (`suppressed`). A `TenantScopeMissingError` is a scoping bug: it is logged every time. Other
+   * failures are logged once a minute per dashboard, widget and error name.
+   */
+  const toProblem = (error: unknown, where: Where): DashboardsProblem => {
+    if (error instanceof DashboardsProblem) return error
+    const fields = {
+      dashboard: where.dashboard ?? null,
+      widget: where.widget ?? null,
+      error: errorName(error),
+    }
+    if (error instanceof TenantScopeMissingError) {
+      options.logger?.warn('dashboards.tenancy_refused', { ...fields, actor: where.actor ?? null })
+      return new DashboardsProblem('forbidden')
+    }
+    if (error instanceof TenantRequiredError) {
+      const key = `tenancy_refused|${fields.error}|${fields.dashboard}|${fields.widget}|${where.actor}`
+      const suppressed = quiet(key)
+      if (suppressed !== undefined)
+        options.logger?.warn('dashboards.tenancy_refused', {
+          ...fields,
+          actor: where.actor ?? null,
+          ...(suppressed > 0 ? { suppressed } : {}),
+        })
+      return new DashboardsProblem('forbidden')
+    }
+    const suppressed = quiet(`widget_failed|${fields.error}|${fields.dashboard}|${fields.widget}`)
+    if (suppressed !== undefined)
+      options.logger?.error('dashboards.widget_failed', {
+        ...fields,
+        ...(suppressed > 0 ? { suppressed } : {}),
+      })
+    return new DashboardsProblem('internal_error')
+  }
+
+  /**
+   * Widgets reported as reading a table every tenant shares (`users`) in a request that carries
+   * a tenant: logged once each.
+   */
+  const sharedReported = new WeakSet<Widget>()
+
+  /**
+   * The request-time guard on shared tables, independent of how tenancy was detected: a request
+   * that carries a tenant runs with tenancy on, so a widget on a table every tenant shares
+   * (`users` without a tenant column) would count other tenants' records. It is switched off for
+   * that request like an invalid widget (404, left out of the layout), whatever `tenancy` the
+   * handler was given.
+   */
+  const guardShared = (
+    dashboard: Dashboard,
+    resolved: ResolvedWidget,
+    context: DashboardsRequestContext,
+  ): void => {
+    if (context.tenantId === undefined) return
+    const problem = sharedTableProblem(asModel(resolved.widget.model), true)
+    if (problem === undefined) return
+    const widget = resolved.widget
+    if (!sharedReported.has(widget)) {
+      sharedReported.add(widget)
+      options.logger?.error('dashboards.widget_invalid', {
+        dashboard: dashboard.name,
+        widget: widget.name,
+        definedAt: widgetSource(widget) ?? null,
+        error: `widget "${widget.name}": ${problem}`,
+        effect: 'This widget is switched off in tenant requests (left out of the layout, 404).',
+      })
+    }
+    throw new DashboardsProblem('not_found')
+  }
+
+  /**
+   * The widgets that failed their check, each with the schema it failed on. Until the schema
+   * changes, a request answers from here without re-checking or logging again: the check reads
+   * only the model and the registered schema, so it fails the same way until the schema changes,
+   * and a broken widget costs no more per request than one that doesn't exist.
+   */
+  const failures = new WeakMap<Widget, { readonly schema: object }>()
+
+  /**
+   * The widget checked against its model. A widget that fails its check, for any reason, is
+   * switched off: left out of the layout and answered exactly like a widget that doesn't exist
+   * (404; a 500 would tell a real widget name from a typo). The reason is logged once per schema:
+   * `dashboards.widget_invalid` for a definition mistake (with where it was defined),
+   * `dashboards.widget_failed` otherwise (its table is missing, say). Re-checked when the schema
+   * is registered again (watch mode after a migration), so a fixed widget heals without a restart.
+   * Signed-out requests never get here (401 first), so they learn nothing about widgets.
+   */
+  const resolve = (dashboard: Dashboard, widget: Widget): ResolvedWidget => {
+    const schema = widgetSchemaToken(widget)
+    if (failures.get(widget)?.schema === schema) throw new DashboardsProblem('not_found')
+    try {
+      const resolved = resolveWidget(widget, { tenancy: options.tenancy })
+      failures.delete(widget)
+      return resolved
+    } catch (error) {
+      failures.set(widget, { schema })
+      if (error instanceof DashboardsDefinitionError)
+        options.logger?.error('dashboards.widget_invalid', {
+          dashboard: dashboard.name,
+          widget: widget.name,
+          definedAt: widgetSource(widget) ?? null,
+          error: error.message,
+          effect: 'This widget is switched off (left out of the layout, 404) until it is fixed.',
+        })
+      else
+        options.logger?.error('dashboards.widget_failed', {
+          dashboard: dashboard.name,
+          widget: widget.name,
+          definedAt: widgetSource(widget) ?? null,
+          // The check reads the model and the schema only, never rows, so its message holds
+          // table and column names, not stored values.
+          error: describe(error),
+          effect:
+            'This widget is switched off (left out of the layout, 404) until the schema changes.',
+        })
+      throw new DashboardsProblem('not_found')
+    }
+  }
+
+  const layout = async (
+    ask: Decisions,
+    name: string,
+    context: DashboardsRequestContext,
+    where: Where,
+  ): Promise<DashboardView> => {
     const dashboard = await openable(ask, name)
+    where.dashboard = dashboard.name
     const widgets: WidgetSummary[] = []
-    for (const widget of dashboard.widgets)
-      if ((await access(ask, resolveWidget(widget))) !== undefined)
-        widgets.push(widgetSummary(dashboard, widget))
+    for (const widget of dashboard.widgets) {
+      let visible: boolean
+      try {
+        const resolved = resolve(dashboard, widget)
+        guardShared(dashboard, resolved, context)
+        // A widget on a tenant table answers 403 in a request without a tenant, every time: it
+        // is left out of the layout instead of drawing a card that can only fail.
+        visible =
+          !(context.tenantId === undefined && isTenantTable(resolved)) &&
+          (await access(ask, resolved)) !== undefined
+      } catch (error) {
+        // One widget that can't be checked must not take the layout down: leave it out (fail
+        // closed for that widget). A switched-off widget was logged by `resolve`.
+        if (!(error instanceof DashboardsProblem)) layoutFailure(dashboard, widget, error)
+        continue
+      }
+      if (visible) widgets.push(widgetSummary(dashboard, widget))
+    }
     return { version: WIRE_VERSION, dashboard: summary(dashboard), widgets }
   }
 
@@ -283,17 +487,20 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
   ): Promise<WidgetData> => {
     const { actor, context } = request
     const dashboard = await openable(ask, request.dashboard)
+    request.where.dashboard = dashboard.name
     const widget = WIDGET_SEGMENT.test(request.widget)
       ? dashboard.widgets.find((w) => w.name === request.widget)
       : undefined
     if (widget === undefined) throw new DashboardsProblem('not_found')
-    const resolved = resolveWidget(widget)
+    request.where.widget = widget.name
+    const resolved = resolve(dashboard, widget)
+    guardShared(dashboard, resolved, context)
     // Access before anything about the widget is read: a hidden widget answers exactly like a
     // missing one (404), whatever the query says.
     const scope = await access(ask, resolved)
     if (scope === undefined) throw new DashboardsProblem('not_found')
     const period = readPeriod(widget, request.query, catalog)
-    const key = cacheKey(context, actor, scope.filter, dashboard.name, widget.name, period)
+    const key = cacheKey(context, actor, scope.filter, dashboard.name, resolved, period)
     const cache = cacheTtl > 0 ? options.cache : undefined
     // The cache is read and written inside the tenant scope, like the computation.
     const pipeline = async (): Promise<WidgetData> => {
@@ -321,10 +528,15 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
     return context.tenantId === undefined ? pipeline() : runWithTenant(context.tenantId, pipeline)
   }
 
-  const route = async (request: Request, context: DashboardsRequestContext): Promise<unknown> => {
+  const route = async (
+    request: Request,
+    context: DashboardsRequestContext,
+    where: Where,
+  ): Promise<unknown> => {
     if (request.method !== 'GET') throw new DashboardsProblem('method_not_allowed')
     const actor = context.actor
     if (actor === null) throw new DashboardsProblem('unauthenticated')
+    where.actor = actorKeyOf(actor)
     // Every endpoint counts: route middleware (`throttle:api`) never runs for these.
     limiter.hit(actorKeyOf(actor))
     const url = new URL(request.url)
@@ -339,12 +551,12 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
       }
       if (second === undefined) {
         rejectParameters(url.searchParams, [], catalog)
-        return layout(ask, first)
+        return layout(ask, first, context, where)
       }
       if (second === 'widgets' && third !== undefined && extra.length === 0)
         return data(
           ask,
-          { actor, context, dashboard: first, widget: third, query: url.searchParams },
+          { actor, context, dashboard: first, widget: third, query: url.searchParams, where },
           signal,
         )
       throw new DashboardsProblem('not_found')
@@ -358,8 +570,10 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
       return path === basePath || path.startsWith(`${basePath}/`)
     },
     async fetch(request, context) {
+      // Filled in as the request is understood (only names that exist), for the log lines.
+      const where: Where = {}
       try {
-        const body = await route(request, context)
+        const body = await route(request, context, where)
         return new Response(JSON.stringify(body), {
           status: 200,
           headers: {
@@ -369,7 +583,7 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
           },
         })
       } catch (error) {
-        return problemResponse(toProblem(error, options.logger), catalog)
+        return problemResponse(toProblem(error, where), catalog)
       }
     },
   }
@@ -428,14 +642,16 @@ function rejectParameters(
  * - the whole actor: id, type, tenant, roles and attributes. A row filter may refer to the actor
  *   (`{ $actor: 'attrs.region' }`) and a policy's per-row `view` may read any of it, so the key
  *   holds the values those references bind to, not just the actor's id;
- * - the exact row filter (class-policy scope AND provider filter), dashboard, widget and period.
+ * - the exact row filter (class-policy scope AND provider filter), dashboard, widget and period;
+ * - the widget's definition and its table's schema ({@link widgetFingerprint}), so a redeploy that
+ *   changes a widget under the same name, or a migration, never serves the old result.
  */
 function cacheKey(
   context: DashboardsRequestContext,
   actor: Actor,
   filter: QueryFilter,
   dashboard: string,
-  widget: string,
+  resolved: ResolvedWidget,
   period: PeriodSpec | undefined,
 ): string {
   const hash = createHash('sha256')
@@ -449,12 +665,70 @@ function cacheKey(
         actor.attrs,
         filter,
         dashboard,
-        widget,
+        resolved.widget.name,
+        widgetFingerprint(resolved),
         period ?? null,
       ]),
     )
     .digest('hex')
-  return `dashboards:v${WIRE_VERSION}:${hash}`
+  return `dashboards:v${WIRE_VERSION}:g${CACHE_GENERATION}:${hash}`
+}
+
+/**
+ * Bumped whenever a result computed by an older release must not be served: 2 = 0.2.1, whose
+ * tables carry `openKeys` (a 0.2.0 entry in a shared store would lack the marker until it
+ * expired).
+ */
+const CACHE_GENERATION = 2
+
+/** Do the widget's rows belong to one tenant (`t.tenant()`)? */
+function isTenantTable(resolved: ResolvedWidget): boolean {
+  return asModel(resolved.widget.model).metadata().tenant !== undefined
+}
+
+/** Fingerprints by resolved widget (a resolved widget is one per definition and schema). */
+const FINGERPRINTS = new WeakMap<ResolvedWidget, string>()
+
+/**
+ * A digest of everything a widget's numbers depend on besides the request: its table, the
+ * definition (kind, function, columns, interval, limit, comparison, periods) and the schema facts
+ * of its table (every column's definition, soft deletes). The schema is hashed by content, not by
+ * the identity of `Model.info()`, so processes sharing one cache store agree on the key; it is
+ * computed once per resolved widget, which is new for every registered schema.
+ *
+ * @example
+ * widgetFingerprint(resolveWidget(revenue)) // 'a3f…' (64 hex characters)
+ */
+function widgetFingerprint(resolved: ResolvedWidget): string {
+  const known = FINGERPRINTS.get(resolved)
+  if (known !== undefined) return known
+  const w = resolved.widget
+  const info = asModel(w.model).info()
+  const digest = createHash('sha256')
+    .update(
+      JSON.stringify(
+        [
+          info.name,
+          info.softDeletes,
+          [...info.columns.values()],
+          w.resource,
+          w.kind,
+          w.fn,
+          w.field ?? null,
+          w.dateField ?? null,
+          w.groupBy ?? null,
+          w.interval ?? null,
+          w.limit,
+          w.compare,
+          w.periods,
+        ],
+        // A column default may be a bigint; anything else JSON can't hold (a function) drops out.
+        (_key, value: unknown) => (typeof value === 'bigint' ? `${value}n` : value),
+      ),
+    )
+    .digest('hex')
+  FINGERPRINTS.set(resolved, digest)
+  return digest
 }
 
 /** The rate-limit and in-flight key of an actor. */
@@ -497,8 +771,16 @@ interface Decisions {
   policy(resolved: ResolvedWidget): Promise<PolicyAccess | undefined>
 }
 
+/** What a log line may say about the request: names that exist, and the actor key. */
+interface Where {
+  dashboard?: string
+  widget?: string
+  actor?: string
+}
+
 /** A widget data request, as the router parsed it. */
 interface DataRequest {
+  readonly where: Where
   readonly actor: Actor
   readonly context: DashboardsRequestContext
   readonly dashboard: string
@@ -543,19 +825,82 @@ async function writeCache(
   }
 }
 
-/** Map any error to a problem; unexpected ones are logged and answered 500 (fail closed). */
-function toProblem(error: unknown, logger: Logger | undefined): DashboardsProblem {
-  if (error instanceof DashboardsProblem) return error
-  if (error instanceof TenantRequiredError || error instanceof TenantScopeMissingError) {
-    logger?.warn('dashboards.tenancy_refused', { error: errorName(error) })
-    return new DashboardsProblem('forbidden')
+/**
+ * Asked before logging a line under `key`: `undefined` to stay quiet, or the number of lines left
+ * out under that key since the last one logged (0 the first time), for its `suppressed` field.
+ */
+export type LogThrottle = (key: string) => number | undefined
+
+/** Keys one throttle remembers; the oldest is forgotten first (an actor key per client). */
+const MAX_THROTTLE_KEYS = 1000
+
+/**
+ * A throttle for repeated log lines: an outage (a policy store down, a client without a tenant)
+ * would otherwise log the same line on every request. At most one line a minute per key, and the
+ * next line counts the ones left out. The clock is monotonic (`performance.now()`), so a wall
+ * clock set back can't silence a key; a negative difference logs at once all the same. Keys come
+ * from the code path and names that exist (and actor keys), at most {@link MAX_THROTTLE_KEYS}.
+ *
+ * @example
+ * const quiet = createLogThrottle()
+ * const suppressed = quiet('widget_failed|TypeError|sales|revenue')
+ * if (suppressed !== undefined) logger.error('dashboards.widget_failed', { suppressed })
+ */
+export function createLogThrottle(clock: () => number = () => performance.now()): LogThrottle {
+  const last = new Map<string, { at: number; suppressed: number }>()
+  return (key) => {
+    const at = clock()
+    const seen = last.get(key)
+    if (seen !== undefined) {
+      const elapsed = at - seen.at
+      if (elapsed >= 0 && elapsed < LOG_AGAIN_AFTER_MS) {
+        seen.suppressed += 1
+        return undefined
+      }
+      last.delete(key)
+    }
+    if (last.size >= MAX_THROTTLE_KEYS) {
+      const oldest = last.keys().next()
+      if (oldest.done !== true) last.delete(oldest.value)
+    }
+    last.set(key, { at, suppressed: 0 })
+    return seen?.suppressed ?? 0
   }
-  logger?.error('dashboards.widget_failed', {
-    error: errorName(error),
-    // Only definition errors carry a message worth logging; a driver error may quote row values.
-    ...(error instanceof DashboardsDefinitionError ? { message: error.message } : {}),
-  })
-  return new DashboardsProblem('internal_error')
+}
+
+/** How long a widget left out of the layout for the same error stays quiet in the log. */
+const LOG_AGAIN_AFTER_MS = 60_000
+
+/**
+ * The dashboards with a name of their own. Dashboards sharing a name are all left out (which one
+ * was meant can't be known, and a list would show one while the URL opens the other) and logged.
+ * The provider already drops them at boot; this guards a handler built without it.
+ */
+function distinctDashboards(
+  dashboards: readonly Dashboard[],
+  logger: Logger | undefined,
+): Dashboard[] {
+  const named = new Map<string, number>()
+  for (const d of dashboards) named.set(d.name, (named.get(d.name) ?? 0) + 1)
+  for (const [name, times] of named)
+    if (times > 1)
+      logger?.error('dashboards.dashboard_invalid', {
+        dashboard: name,
+        error: `${times} dashboards are named "${name}". Names must be unique: rename all but one.`,
+      })
+  return dashboards.filter((d) => named.get(d.name) === 1)
+}
+
+/** What is logged about an unexpected failure: its name only (a driver error may quote values). */
+function failure(error: unknown): { readonly error: string } {
+  return { error: errorName(error) }
+}
+
+/** A failed widget check for the log: its error's name and message (schema facts only). */
+function describe(error: unknown): { readonly name: string; readonly message: string } {
+  return error instanceof Error
+    ? { name: error.name, message: error.message }
+    : { name: 'Error', message: String(error) }
 }
 
 function errorName(error: unknown): string {

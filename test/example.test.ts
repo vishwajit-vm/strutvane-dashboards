@@ -223,6 +223,8 @@ describe('the installed files on a skeleton app (J-03)', () => {
         dashboards: [users],
         permissions: permissions({ granted: ['dashboards.users', 'user.viewAny'] }),
         policies: testPolicies({ User: policy }),
+        // The skeleton app: tenancy off (config/tenancy.ts), so `users` may be read.
+        tenancy: false,
         now: () => NOW,
       })
 
