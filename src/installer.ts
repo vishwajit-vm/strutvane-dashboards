@@ -16,6 +16,9 @@
  * 5. `app/providers/dashboards.provider.ts`: the provider with that list (kept if it exists).
  * 6. `bootstrap/providers.ts`: registers that provider (an older app with `strutvane.config.ts`
  *    gets it through the framework's config patcher instead).
+ * 7. Prints the permissions dashboards check and a `config/auth.ts` team-role line that grants
+ *    them (`install/grants.ts`): a team role's `*` doesn't cover them yet
+ *    (vishwajit-vm/strutvane-auth#29).
  *
  * Nothing here hard-codes another package, install order never changes the result, and running it
  * twice changes nothing the second time. A file that doesn't look like the skeleton's is never
@@ -34,6 +37,7 @@ import {
   type DevkitInstaller,
   defineInstaller,
 } from '@strutvane/framework/devkit'
+import { installGrantsMessage } from './install/grants.ts'
 import {
   addConfigKey,
   addProvider,
@@ -378,6 +382,8 @@ export const installer: DevkitInstaller = defineInstaller({
     await writeOnce(ctx, INSTALL_PATHS.provider, PROVIDER_TEMPLATE)
     await registerProvider(ctx)
     ctx.log.info(NEXT_STEPS)
+    // Last, so it is only printed once every step above succeeded (vishwajit-vm/strutvane-auth#29).
+    ctx.log.info(installGrantsMessage())
   },
   async uninstall(ctx: DevkitInstallContext): Promise<void> {
     await unregisterProvider(ctx)

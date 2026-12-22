@@ -44,6 +44,7 @@ import {
   type Period,
   parsePeriod,
 } from '../shared/period.ts'
+import { viewAnyPermission } from '../shared/permissions.ts'
 import {
   asModel,
   type DashboardModel,
@@ -251,6 +252,24 @@ const WIDGET_NAME = /^[a-z][a-z0-9_]{0,63}$/
 const PERMISSION = /^(\*|[A-Za-z0-9_-]+(\.[A-Za-z0-9_*-]+)+)$/
 const RESOURCE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
 const CLASS_NAME = /^[A-Z][A-Za-z0-9]{0,63}$/
+
+/**
+ * Every permission these dashboards check, sorted and without duplicates: each dashboard's
+ * `permission` and, for each widget, `<resource>.viewAny`. Inside a team, a role's `*` doesn't
+ * cover them yet (vishwajit-vm/strutvane-auth#29), so these are the names to grant a team role by
+ * hand. A widget also needs its model's class policy to allow `viewAny`; that is code, not a grant.
+ *
+ * @example
+ * dashboardPermissions(dashboards) // ['dashboards.content', 'post.viewAny']
+ */
+export function dashboardPermissions(dashboards: readonly Dashboard[]): readonly string[] {
+  const names = new Set<string>()
+  for (const dashboard of dashboards) {
+    names.add(dashboard.permission)
+    for (const widget of dashboard.widgets) names.add(viewAnyPermission(widget.resource))
+  }
+  return Object.freeze([...names].sort())
+}
 
 /**
  * The framework's permission name for a model: its class name in lowerCamel (`Invoice` →

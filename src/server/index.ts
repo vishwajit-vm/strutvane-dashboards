@@ -14,6 +14,7 @@ export {
   type Dashboard,
   type DashboardDefinition,
   DashboardsDefinitionError,
+  dashboardPermissions,
   defineDashboard,
   max,
   min,

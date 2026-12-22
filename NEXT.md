@@ -2,6 +2,22 @@
 
 Newest branch first. Older sections below are history of earlier branches (0.1.0 → 0.2.0).
 
+## `feat/print-team-grants` (2026-12-23): print the team-role grants (vishwajit-vm/strutvane-auth#29)
+
+- **Done:** `node strut install:dashboards` prints, after the next steps, the permission rule
+  (`dashboards.<name>`, `<resource>.viewAny`), a `config/auth.ts` team-role line for the guide's
+  `content` dashboard on Post (`owner: { scope: 'tenant', permissions: ['*', 'dashboards.content',
+  'post.viewAny'] }`) and a warning to grant team roles only team-data widgets; `make:dashboard
+  <name>` prints the line with its own `dashboards.<name>`. Sentences in the catalog
+  (`dashboards.install.*`, `dashboards.make.team_roles`); line built in `src/install/grants.ts`.
+  `dashboardPermissions` (server, exported), `viewAnyPermission` and `dashboardPermissionFor`
+  (`src/shared/permissions.ts`) are the one source for the handler, the starter and the printed
+  names.
+- **Not done:** whether `*` should cover these is the lead's decision (auth#29); auth unchanged.
+- **Tests:** `test/grants.test.ts` (handler asks exactly `dashboardPermissions()`, printed text
+  exact); `test/installer.test.ts` now expects NEXT_STEPS second to last.
+- **How to verify:** `npm ci`, `npm run ci`.
+
 ## `fix/0.2.1-widget-isolation` (2026-12-15 → 2026-12-19, agents for the account A coordinator): patch 0.2.1, PR #12, not merged
 
 The lead's report: one invalid widget crashed the app at boot; a lazily failing widget took the

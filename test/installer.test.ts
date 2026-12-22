@@ -182,7 +182,7 @@ describe('installer', () => {
       expect(index).toContain('node strut make:dashboard')
       expect(index).toContain('app/policies/user.policy.ts lets nobody list users')
       const messages = result.messages.map((message) => message.message)
-      expect(messages.at(-1)).toBe(NEXT_STEPS)
+      expect(messages.at(-2)).toBe(NEXT_STEPS)
     }
     expect(NEXT_STEPS).toContain('node strut make:dashboard <name>')
     expect(NEXT_STEPS).toContain('add viewAny(user) and viewScope(user) there yourself')
