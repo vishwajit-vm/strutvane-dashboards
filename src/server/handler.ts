@@ -93,6 +93,7 @@ import {
   type WidgetSummary,
 } from '../shared/contract.ts'
 import { DASHBOARDS_MESSAGES_EN, type MessageCatalog } from '../shared/messages.ts'
+import { viewAnyPermission } from '../shared/permissions.ts'
 import { asModel, sharedTableProblem } from './columns.ts'
 import {
   type Dashboard,
@@ -265,7 +266,7 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
     if (readable !== undefined && resolved.columns.some((name) => !readable.has(name)))
       return undefined
     const resource = resolved.widget.resource
-    const permission = `${resource}.viewAny` as const
+    const permission = viewAnyPermission(resource)
     const [allowed, filter] = await Promise.all([
       ask.can(permission),
       ask.filterFor(permission, resource),

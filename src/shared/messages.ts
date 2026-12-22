@@ -1,5 +1,5 @@
 /**
- * Every sentence the package sends, in one catalog (RFC-0003: messages come from catalogs, never
+ * Every sentence the package sends or prints, in one catalog (RFC-0003: messages come from catalogs, never
  * hard-coded). Apps translate by passing a partial catalog over this one; keys are stable, and the
  * last segment of a `dashboards.issue.*` key is the issue `code` clients react to.
  *
@@ -32,6 +32,15 @@ export const DASHBOARDS_MESSAGES_EN: MessageCatalog = Object.freeze({
   'dashboards.issue.unknown_parameter': '"{parameter}" is not a widget parameter. Use period.',
   'dashboards.issue.repeated_parameter': '"{parameter}" was given more than once. Give it once.',
   'dashboards.issue.period_not_allowed': 'period must be one of: {allowed}.',
+  // The CLI (`node strut install:dashboards`, `make:dashboard`): the permissions to grant
+  'dashboards.install.permissions':
+    "Permissions: a dashboard needs its own permission (make:dashboard gives it dashboards.<name>), and each widget needs <resource>.viewAny, where the resource is the widget's resource option or its model's class name in lowerCamel (Post: post.viewAny).",
+  'dashboards.install.team_roles':
+    "Team roles: inside a team, '*' doesn't cover these yet ({issue}), so name each one in config/auth.ts, for example for the content dashboard on Post:",
+  'dashboards.install.team_data_only':
+    'Grant a team role only widgets on team data (models with a tenantId column): on any other model, users included, the numbers cover every team.',
+  'dashboards.make.team_roles':
+    "Inside a team, '*' doesn't cover {permission} yet ({issue}): name it in config/auth.ts, with <resource>.viewAny for each widget's model (Post: post.viewAny), for example:",
 })
 
 /**

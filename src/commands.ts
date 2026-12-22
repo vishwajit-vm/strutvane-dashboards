@@ -11,6 +11,8 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { type AnyCommand, defineCommand, EXIT } from '@strutvane/framework/console'
+import { makeGrantsMessage } from './install/grants.ts'
+import { dashboardPermissionFor } from './shared/permissions.ts'
 
 const NAME = /^[a-z][a-z0-9_-]{0,63}$/
 
@@ -140,7 +142,7 @@ import { type Dashboard, defineDashboard } from '@strutvane/dashboards/server'
 export const ${identifierFor(name)}: Dashboard = defineDashboard({
   name: '${name}',
   label: '${label}',
-  permission: 'dashboards.${name}',
+  permission: '${dashboardPermissionFor(name)}',
   widgets: [
     // Examples for a Post model with timestamps and a name column:
     // stat({ name: 'new_posts', label: 'New posts', model: Post, aggregate: count(),
@@ -268,8 +270,9 @@ export function dashboardsCommands(): AnyCommand[] {
         await writeFile(indexPath, edited)
       }
       ctx.out.success(
-        `Created app/dashboards/${name}.ts. Grant dashboards.${name} to the roles that should see it.`,
+        `Created app/dashboards/${name}.ts. Grant ${dashboardPermissionFor(name)} to the roles that should see it.`,
       )
+      ctx.out.info(makeGrantsMessage(name))
       return { data: { file: `app/dashboards/${name}.ts` } }
     },
   })

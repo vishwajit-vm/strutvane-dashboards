@@ -141,6 +141,20 @@ Without a PermissionProvider (for example, before `@strutvane/auth` is installed
 
 **Rate limits:** the endpoints are answered before route middleware runs, so your `throttle:api` does not cover them. Every request (list, layout and widget data) counts against `rateLimit`; each request has `timeoutMs` in total (access checks and cache included); one user may run two computations at once; identical requests share one computation.
 
+### Permissions to grant
+
+Each dashboard checks its own `permission` (`node strut make:dashboard <name>` gives it `dashboards.<name>`), and each widget checks `<resource>.viewAny`, where the resource is the widget's `resource` option or its model's class name in lowerCamel (`Post` → `post.viewAny`). `dashboardPermissions(dashboards)` from `@strutvane/dashboards/server` lists them for your own dashboards, computed the same way the endpoints check them. `node strut install:dashboards` and `make:dashboard` print them too.
+
+**Team roles:** inside a team, a role's `*` doesn't cover these yet ([vishwajit-vm/strutvane-auth#29](https://github.com/vishwajit-vm/strutvane-auth/issues/29)), so name each one in `config/auth.ts`. For the `content` dashboard on `Post`:
+
+```ts
+roles: {
+  owner: { scope: 'tenant', permissions: ['*', 'dashboards.content', 'post.viewAny'] },
+},
+```
+
+Grant a team role only widgets on team data (models with a `tenantId` column). On any other model, `users` included, the numbers cover every team. The model's policy must still allow the widget (point 3 above).
+
 ## Endpoints
 
 | Request | Answer |
