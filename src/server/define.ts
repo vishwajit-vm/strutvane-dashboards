@@ -73,8 +73,7 @@ export type ColumnsOf<TModel> = TModel extends { readonly table: infer TTable ex
 
 /** What a widget computes: a row count, or a function over one numeric column. */
 export type Aggregate<TColumn extends string = string> =
-  | { readonly fn: 'count' }
-  | { readonly fn: Exclude<AggregateFn, 'count'>; readonly field: TColumn }
+  { readonly fn: 'count' } | { readonly fn: Exclude<AggregateFn, 'count'>; readonly field: TColumn }
 
 /**
  * Count rows.
