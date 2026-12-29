@@ -11,7 +11,7 @@
 
 /**
  * The permission a widget needs on its model: `<resource>.viewAny`, where the resource is the
- * widget's `resource` option or its model's class name in lowerCamel (`Post` → `post`). A widget
+ * widget's `resource` option or its model's resource name, from its table (`posts` → `post`). A widget
  * is a list-level read, so it needs the same permission as the model's list.
  *
  * @example

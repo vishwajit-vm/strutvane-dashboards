@@ -41,6 +41,8 @@ describe('widgets', () => {
   })
 
   test('defaults: spans, formats, periods, limits', () => {
+    // The default resource is read from the schema on first use (the table's resource name).
+    registerSchema(snapshot)
     expect(stat(base)).toMatchObject({
       kind: 'stat',
       span: 3,

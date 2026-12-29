@@ -1,6 +1,30 @@
-# NEXT.md: `@strutvane/dashboards` (active branch: `fix/0.2.1-widget-isolation`, 0.2.1)
+# NEXT.md: `@strutvane/dashboards` (active branch: `fix/resource-permission`)
 
 Newest branch first. Older sections below are history of earlier branches (0.1.0 → 0.2.0).
+
+## `fix/resource-permission` (2026-12-30): the default resource is the table's resource name (#13)
+
+- **Done:** `permissionNameOf(model)` = lowerCamel of `Model.metadata().model` (the framework's
+  `modelNameForTable(table)` = PascalCase(singularize(table)), so the same as its
+  `resourceTypeOf(table)` = camelCase(singularize(table))). `invoices` → `invoice`, `invoice_lines` →
+  `invoiceLine`, `people` → `person`, `news` → `news`. Same rule as charts#19 (`modelResource`).
+  The class name no longer matters for the permission (still required to be a named class, for the
+  class-policy lookup). The default is resolved lazily (a memoized `resource` getter) because
+  `metadata()` needs the registered schema and widgets are defined at import; `extend()` copies
+  property descriptors so the builders don't evaluate it early.
+- **Resolves the #13 contradiction:** the issue's title says dashboards checks the class name and
+  charts the table name, and asks for "the framework's resource name". That name is neither the class
+  name nor the table name: it is singular lowerCamel of the table. No dual-name deprecation window:
+  accepting the old name too would widen what a grant opens (fail open); the changeset is a minor
+  with an upgrade note instead.
+- **Tests:** `test/server/resource-permission.test.ts` (role-map provider: exact, `*`,
+  `<resource>.*`): `'invoice.*'`, `'invoice.viewAny'`, `'*'` open a `Bill`-on-`invoices` widget;
+  lookalikes (`invoices.*`, `Invoice.viewAny`, `bill.*`, `invoiceLine.*`, `invoic.*`, `invoice`,
+  `invoice.view`) are refused with 404 and unlisted; an explicit `resource` is deny by default;
+  multi-word/irregular/uncountable tables; lazy resolution.
+- **Follow-up (framework):** export `resourceTypeOf(table)` so add-ons need not go through
+  `metadata()` (also noted on charts#19).
+- **How to verify:** `npm ci`, `npm run ci`.
 
 ## `feat/print-team-grants` (2026-12-23): print the team-role grants (vishwajit-vm/strutvane-auth#29)
 

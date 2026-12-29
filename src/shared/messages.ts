@@ -34,7 +34,7 @@ export const DASHBOARDS_MESSAGES_EN: MessageCatalog = Object.freeze({
   'dashboards.issue.period_not_allowed': 'period must be one of: {allowed}.',
   // The CLI (`node strut install:dashboards`, `make:dashboard`): the permissions to grant
   'dashboards.install.permissions':
-    "Permissions: a dashboard needs its own permission (make:dashboard gives it dashboards.<name>), and each widget needs <resource>.viewAny, where the resource is the widget's resource option or its model's class name in lowerCamel (Post: post.viewAny).",
+    "Permissions: a dashboard needs its own permission (make:dashboard gives it dashboards.<name>), and each widget needs <resource>.viewAny, where the resource is the widget's resource option or its model's resource name, from its table (posts: post.viewAny).",
   'dashboards.install.team_roles':
     "Team roles: inside a team, '*' doesn't cover these yet ({issue}), so name each one in config/auth.ts, for example for the content dashboard on Post:",
   'dashboards.install.team_data_only':

@@ -141,13 +141,13 @@ A widget is checked twice:
    So a widget never counts a row, or sums a field, the user couldn't see through the API. A widget the user may not see is absent from the layout and answers 404, like one that doesn't exist.
 4. Every number is computed inside the request's tenant; without a tenant, tenant-scoped widgets answer 403.
 
-Without a PermissionProvider (for example, before `@strutvane/auth` is installed) every dashboard is closed. Models must be named classes (`export class Invoice extends Model('invoices') {}`), because policies and permissions are found by the class name.
+Without a PermissionProvider (for example, before `@strutvane/auth` is installed) every dashboard is closed. Models must be named classes (`export class Invoice extends Model('invoices') {}`), because the class policy is found by the class name.
 
 **Rate limits:** the endpoints are answered before route middleware runs, so your `throttle:api` does not cover them. Every request (list, layout and widget data) counts against `rateLimit`; each request has `timeoutMs` in total (access checks and cache included); one user may run two computations at once; identical requests share one computation.
 
 ### Permissions to grant
 
-Each dashboard checks its own `permission` (`node strut make:dashboard <name>` gives it `dashboards.<name>`), and each widget checks `<resource>.viewAny`, where the resource is the widget's `resource` option or its model's class name in lowerCamel (`Post` → `post.viewAny`). `dashboardPermissions(dashboards)` from `@strutvane/dashboards/server` lists them for your own dashboards, computed the same way the endpoints check them. `node strut install:dashboards` and `make:dashboard` print them too.
+Each dashboard checks its own `permission` (`node strut make:dashboard <name>` gives it `dashboards.<name>`), and each widget checks `<resource>.viewAny`, where the resource is the widget's `resource` option or its model's resource name: the name the framework's CRUD API, resource catalog and role map use for the model's **table**, singular and in lowerCamel (`posts` → `post.viewAny`, `invoice_lines` → `invoiceLine.viewAny`, `people` → `person.viewAny`), whatever the class is called. So the grants you write for a model's API (`'post.*'`) open its widgets too, and `@strutvane/charts` asks for the same name. A `resource` that names something else (`billing`) is asked as written: nobody sees the widget until your PermissionProvider grants it. Before 0.3.0 the default was the class name in lowerCamel: rename grants made for a class whose name differs from its table (`bill.viewAny` for `class Bill extends Model('invoices')` becomes `invoice.viewAny`). `dashboardPermissions(dashboards)` from `@strutvane/dashboards/server` lists them for your own dashboards, computed the same way the endpoints check them. `node strut install:dashboards` and `make:dashboard` print them too.
 
 **Team roles:** inside a team, a role's `*` doesn't cover these yet ([vishwajit-vm/strutvane-auth#29](https://github.com/vishwajit-vm/strutvane-auth/issues/29)), so name each one in `config/auth.ts`. For the `content` dashboard on `Post`:
 

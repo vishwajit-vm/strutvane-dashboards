@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { CommandContext } from '@strutvane/framework/console'
-import type { Connection } from '@strutvane/framework/database'
+import { type Connection, registerSchema } from '@strutvane/framework/database'
 import { runInstaller } from '@strutvane/framework/devkit'
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest'
 import commands, { dashboardTemplate } from '../src/commands.ts'
@@ -39,6 +39,7 @@ import {
   openEngine,
   Post,
   permissions,
+  snapshot,
   testPolicies,
 } from './support/fixture.ts'
 import { call, makeHandler, ops, sales } from './support/http.ts'
@@ -93,6 +94,8 @@ function app(): string {
 
 describe('the permission names', () => {
   test('a dashboard checks its permission, a widget <resource>.viewAny', () => {
+    // Default resources come from the registered schema (the table's resource name).
+    registerSchema(snapshot)
     expect(viewAnyPermission('post')).toBe('post.viewAny')
     expect(dashboardPermissionFor('sales')).toBe('dashboards.sales')
     expect(dashboardPermissions([content])).toEqual(['dashboards.content', 'post.viewAny'])
@@ -158,7 +161,7 @@ describe('what install:dashboards prints', () => {
     expect(printed.slice(-2)).toEqual([NEXT_STEPS, installGrantsMessage()])
     expect(printed.at(-1)).toBe(
       [
-        "Permissions: a dashboard needs its own permission (make:dashboard gives it dashboards.<name>), and each widget needs <resource>.viewAny, where the resource is the widget's resource option or its model's class name in lowerCamel (Post: post.viewAny).",
+        "Permissions: a dashboard needs its own permission (make:dashboard gives it dashboards.<name>), and each widget needs <resource>.viewAny, where the resource is the widget's resource option or its model's resource name, from its table (posts: post.viewAny).",
         "Team roles: inside a team, '*' doesn't cover these yet (https://github.com/vishwajit-vm/strutvane-auth/issues/29), so name each one in config/auth.ts, for example for the content dashboard on Post:",
         "  owner: { scope: 'tenant', permissions: ['*', 'dashboards.content', 'post.viewAny'] },",
         'Grant a team role only widgets on team data (models with a tenantId column): on any other model, users included, the numbers cover every team.',
