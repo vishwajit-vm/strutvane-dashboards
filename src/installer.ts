@@ -86,7 +86,9 @@ export default defineConfig((env) => ({
   navigation: true,
   /** Cache each widget result this many seconds, per tenant, user and row filter. 0 turns it off. */
   cacheTtl: env.integer('DASHBOARDS_CACHE_TTL', 60),
-  /** The most rows one widget may read; above it the widget asks for a shorter period. */
+  /** The most groups one table widget may have; above it the widget asks for a shorter period. */
+  maxGroups: 10_000,
+  /** The most rows a widget may read where rows are still read (see the dashboards README). */
   maxRows: 20_000,
   /** Widget requests one user may make per minute (false: no limit). */
   rateLimit: 120,

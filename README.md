@@ -187,14 +187,23 @@ Each dashboard is an admin screen that `@strutvane/ui` draws (RFC-0016): a grid 
 | `navigation` / `navigationGroup` | `true` / `Dashboards` | show the screens in the sidebar, and under which heading (`false`: reachable by link only) |
 | `cacheTtl` | `60` (`DASHBOARDS_CACHE_TTL`) | seconds a widget result is cached, per tenant, user and row filter; `0` = off |
 | `cacheStore` | app default | framework cache store |
-| `maxRows` | `20000` | most rows one widget may read; above it the widget asks for a shorter period |
+| `maxGroups` | `10000` | most groups one table widget may have (counted before its `limit`); above it the widget asks for a shorter period, never a truncated table (1 to 1,000,000) |
+| `maxRows` | `20000` | most rows one widget may read where rows are still read (see Limits); above it the same 422 |
 | `rateLimit` | `120` | requests (every endpoint) per user per minute (`false` = off) |
 | `maxConcurrent` | `4` | computations at once in this process |
 | `timeoutMs` | `10000` | time per request, access checks and cache included; a slower one answers 503 |
 
 ## Limits
 
-Framework 0.5 can sum, average, take minimums and maximums and group in SQL (`sum`, `avg`, `min`, `max` and grouped `aggregate()`, RFC-0014), but dashboards doesn't use them yet: sums, averages, minimums, maximums, tables and long trends read the matching rows (up to `maxRows`) and aggregate them in the server. Counts are done in SQL, except on a model whose policy's `view` reads the record (then counts read rows too, so they honour it). Moving the engine onto the SQL aggregates is a later change. See `RFC.md` "Framework gaps".
+Every widget is aggregated in the database through the framework's query builder (framework 0.5 `aggregate()`, RFC-0014): a stat is one statement per window, a trend one statement grouped by the UTC time bucket (weeks start on Monday), a table one statement grouped by its column. The tenant scope, soft deletes, the policy's list scope and the row filter are part of the same statement, so they apply before grouping, and sums of integer and decimal columns are exact. The answers are the same as when dashboards aggregated the rows itself (an equivalence test compares both on SQLite, PostgreSQL and MySQL). A table fetches all its groups (at most `maxGroups`) and ranks them in the server, so ties and averages order exactly as before.
+
+Rows are still read (only the columns the widget uses, at most `maxRows`) in three cases, because SQL can't give the same answer:
+
+- the model's policy has a `view(user, record)` that reads the record: it is asked for each row, as the CRUD API does, and a database can't run it;
+- a table grouped by a string column on MySQL or MariaDB: their default collations compare `Ada`, `ada` and `Adá` as equal, so SQL grouping would merge values dashboards keeps apart;
+- `sum` or `avg` of a decimal with more than 15 digits on SQLite (floating point storage), which the framework refuses to sum inexactly.
+
+When a request runs out of time (`timeoutMs`), its running statement is cancelled (the signal goes to the query builder).
 
 ## Development
 

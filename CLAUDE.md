@@ -23,7 +23,7 @@ Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboard
 | `src/shared/messages.ts` | The message catalog (RFC-0003) |
 | `src/server/define.ts` | `defineDashboard`, widget builders, aggregate helpers, definition and schema checks |
 | `src/server/columns.ts` | Which columns a widget may use (never ids, tenant, hidden per `Model.metadata()`, secret-named, auth bookkeeping `two_factor_*`/`current_team_id`, long text); unique columns; internal tables (except `users`, and that only with tenancy off or a tenant column) |
-| `src/server/engine.ts` | The aggregate engine (builder only; COUNT push-down, bounded rows otherwise) |
+| `src/server/engine.ts` | The aggregate engine (builder only; SQL `aggregate()` per window, bounded rows for a record-reading `view`, a string table on MySQL/MariaDB, a refused sum) |
 | `src/server/numbers.ts` | Exact accumulation (scaled bigints for decimals) |
 | `src/server/handler.ts` | Endpoints, access checks (class policy AND PermissionProvider), per-request memo, cache keys, error mapping |
 | `src/server/policy.ts` | Class-policy access as the CRUD API applies it (viewAny, list scope, readable fields, per-row view) |
@@ -43,7 +43,7 @@ Admin dashboards for Strutvane apps (Filament widgets / Nova metrics): dashboard
 
 ## Gotchas
 
-- The 0.4 builder has `count()` but no `SUM`/`GROUP BY`: only `server/engine.ts` should change when push-down lands (RFC "Framework gaps" 1).
+- Widgets aggregate in SQL through framework 0.5 `aggregate()` (RFC-0014); `test/support/legacy-engine.ts` is the 0.2 row engine, kept verbatim as the reference for `test/server/equivalence.test.ts`. Never import it from `src/`.
 - An invalid widget (schema-dependent) is switched off and reported, never a boot failure (0.2.1, same line as `@strutvane/charts`); in the handler any failed check is a 404 logged once per schema (`widgetSchemaToken`). Shape mistakes still throw in `stat`/`trend`/`table`/`defineDashboard`.
 - A `table` on a string column (or non-numeric related ids) sets `openKeys: true`: its keys are untrusted text. Bump `CACHE_GENERATION` in `handler.ts` whenever a cached result's shape must not be reused.
 - Test files run one at a time (`fileParallelism: false`): the ORM's connection and schema registry are process-wide.

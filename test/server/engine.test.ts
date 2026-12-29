@@ -1,6 +1,6 @@
 /**
  * The aggregate engine on real engines (node:sqlite and PGlite): every widget kind and function,
- * period windows on DATE and TIMESTAMP columns, comparisons, both trend strategies, soft deletes,
+ * period windows on DATE and TIMESTAMP columns, comparisons, trends (one grouped statement), soft deletes,
  * and the row cap. No SQL mocks: every number comes from the framework's query builder.
  */
 import type { Connection } from '@strutvane/framework/database'
@@ -21,7 +21,7 @@ import {
   trend,
   type Widget,
 } from '../../src/server/define.ts'
-import { computeWidget, hasOpenKeys, PER_BUCKET_COUNT_LIMIT } from '../../src/server/engine.ts'
+import { computeWidget, type EngineScope, hasOpenKeys } from '../../src/server/engine.ts'
 import { DashboardsProblem } from '../../src/server/problems.ts'
 import type { PeriodSpec, StatData, TableData, TrendData } from '../../src/shared/contract.ts'
 import {
@@ -43,7 +43,7 @@ const scope = { actor: USER, filter: { op: 'true' } as const, maxRows: 1000, now
 async function run(
   widget: Widget,
   period?: PeriodSpec,
-  overrides: Partial<typeof scope> = {},
+  overrides: Partial<EngineScope> = {},
   tenant = TENANT_A,
 ) {
   return runWithTenant(tenant, () =>
@@ -196,7 +196,7 @@ describe.each(ENGINES)('engine on %s', (engine) => {
   })
 
   describe('trend', () => {
-    test(`a count of at most ${PER_BUCKET_COUNT_LIMIT} buckets: one COUNT per bucket, empty ones 0`, async () => {
+    test('a daily count: one grouped statement, every bucket listed, empty ones 0', async () => {
       const daily = trend({
         name: 'daily',
         label: 'Daily',
@@ -219,7 +219,7 @@ describe.each(ENGINES)('engine on %s', (engine) => {
       expect(data.points.map((p) => p.value)).toEqual([0, 0, 0, 0, 0, 0, 1])
     })
 
-    test('a weekly sum on a TIMESTAMP column reads rows and buckets them in UTC (Monday weeks)', async () => {
+    test('a weekly sum on a TIMESTAMP column buckets in UTC (Monday weeks)', async () => {
       const weekly = trend({
         name: 'weekly',
         label: 'Weekly',
@@ -241,7 +241,7 @@ describe.each(ENGINES)('engine on %s', (engine) => {
       })
     })
 
-    test('a long count trend (more buckets than the per-bucket limit) reads rows instead', async () => {
+    test('a long count trend (hundreds of buckets) is one statement too', async () => {
       const hourly = trend({
         name: 'hourly',
         label: 'Hourly',
@@ -368,14 +368,30 @@ describe.each(ENGINES)('engine on %s', (engine) => {
     })
   })
 
-  test('more rows than maxRows is refused (422), never truncated', async () => {
-    const all = stat({ name: 'sum', label: 'Sum', model: Invoice, aggregate: sum('total') })
-    const error = await run(all, undefined, { maxRows: 2 }).catch((e: unknown) => e)
+  test('more groups than maxGroups is refused (422), never truncated; SQL ignores maxRows', async () => {
+    const byStatus = table({
+      name: 'by_status',
+      label: 'By status',
+      model: Invoice,
+      aggregate: sum('total'),
+      groupBy: 'status',
+    })
+    const error = await run(byStatus, undefined, { maxGroups: 1 }).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(DashboardsProblem)
     expect((error as DashboardsProblem).code).toBe('payload_too_large')
-    // A plain count is one COUNT(*) and never hits the cap.
+    // Sums and counts are one statement: no rows are read, so maxRows doesn't apply.
+    const all = stat({ name: 'sum', label: 'Sum', model: Invoice, aggregate: sum('total') })
+    expect(asStat(await run(all, undefined, { maxRows: 1 })).value).not.toBeNull()
     const counted = stat({ name: 'c', label: 'C', model: Invoice, aggregate: count() })
     expect(asStat(await run(counted, undefined, { maxRows: 1 })).value).toBe(5)
+  })
+
+  test('where rows are still read (a record-reading view), more than maxRows is a 422', async () => {
+    const all = stat({ name: 'sum', label: 'Sum', model: Invoice, aggregate: sum('total') })
+    const view = async (): Promise<boolean> => true
+    const error = await run(all, undefined, { maxRows: 2, view }).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(DashboardsProblem)
+    expect((error as DashboardsProblem).code).toBe('payload_too_large')
   })
 
   test('the other tenant sees only its own rows', async () => {

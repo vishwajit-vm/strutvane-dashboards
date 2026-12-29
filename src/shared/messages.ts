@@ -24,7 +24,7 @@ export const DASHBOARDS_MESSAGES_EN: MessageCatalog = Object.freeze({
   'dashboards.problem.validation_failed': 'The dashboard request has invalid parameters.',
   'dashboards.problem.method_not_allowed': 'Dashboards can only be read (GET).',
   'dashboards.problem.payload_too_large':
-    'This widget covers too many records to compute. Choose a shorter period.',
+    'This widget has too many groups or records to compute. Choose a shorter period.',
   'dashboards.problem.rate_limited': 'Too many dashboard requests. Wait a moment and try again.',
   'dashboards.problem.service_unavailable':
     'The widget took too long or the server is busy. Try again shortly.',

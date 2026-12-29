@@ -84,7 +84,7 @@ import {
   type Widget,
   widgetSource,
 } from './server/define.ts'
-import { DEFAULT_MAX_ROWS } from './server/engine.ts'
+import { DEFAULT_MAX_GROUPS, DEFAULT_MAX_ROWS, MAX_GROUPS_LIMIT } from './server/engine.ts'
 import {
   createDashboardsHandler,
   type DashboardsCache,
@@ -134,7 +134,12 @@ export interface DashboardsConfig {
   readonly cacheTtl?: number
   /** Which framework cache store to use. Default: the app's default store. */
   readonly cacheStore?: string
-  /** The most rows one widget may read. Default 20,000. */
+  /** The most groups one table widget may have; more is a 422. Default 10,000. */
+  readonly maxGroups?: number
+  /**
+   * The most rows one widget may read where rows are still read (a record-reading `view`, a string
+   * table on MySQL/MariaDB, a decimal SQLite can't sum exactly). Default 20,000.
+   */
   readonly maxRows?: number
   /** Widget requests per actor per minute, or `false`. Default 120. */
   readonly rateLimit?: number | false
@@ -205,6 +210,7 @@ export function createDashboardsProvider(options: DashboardsProviderOptions = {}
         basePath: cfg.path ?? DEFAULT_BASE_PATH,
         ...(logger === undefined ? {} : { logger }),
         ...cacheFor(app, cfg),
+        maxGroups: cfg.maxGroups ?? DEFAULT_MAX_GROUPS,
         maxRows: cfg.maxRows ?? DEFAULT_MAX_ROWS,
         rateLimit: cfg.rateLimit ?? DEFAULT_RATE_LIMIT,
         maxConcurrent: cfg.maxConcurrent ?? DEFAULT_MAX_CONCURRENT,
@@ -468,6 +474,7 @@ const KNOWN = [
   'navigationGroup',
   'cacheTtl',
   'cacheStore',
+  'maxGroups',
   'maxRows',
   'rateLimit',
   'maxConcurrent',
@@ -513,7 +520,7 @@ export function readConfig(app: Pick<Application, 'settings'>): DashboardsConfig
     out[name] = v
   }
   const whole = (
-    name: 'cacheTtl' | 'maxRows' | 'maxConcurrent' | 'timeoutMs',
+    name: 'cacheTtl' | 'maxGroups' | 'maxRows' | 'maxConcurrent' | 'timeoutMs',
     low: number,
     high: number,
   ): void => {
@@ -528,6 +535,7 @@ export function readConfig(app: Pick<Application, 'settings'>): DashboardsConfig
   path('uiPath')
   checkDedicatedPath(out.path ?? DEFAULT_BASE_PATH, out.uiPath ?? '/dashboards')
   whole('cacheTtl', 0, 86_400)
+  whole('maxGroups', 1, MAX_GROUPS_LIMIT)
   whole('maxRows', 1, 5_000_000)
   whole('maxConcurrent', 1, 1000)
   whole('timeoutMs', 100, 600_000)

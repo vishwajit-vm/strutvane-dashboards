@@ -32,6 +32,7 @@ export {
 } from './define.ts'
 export {
   computeWidget,
+  DEFAULT_MAX_GROUPS,
   DEFAULT_MAX_ROWS,
   type EngineScope,
   PER_BUCKET_COUNT_LIMIT,

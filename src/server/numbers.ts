@@ -10,6 +10,25 @@
  */
 
 /**
+ * Partial aggregates of one group, as `aggregate()` returns them (see {@link Accumulator.fromPartial}).
+ *
+ * @example
+ * const partial: AccumulatorPartial = { rows: 4, count: 3, sum: '120.50' }
+ */
+export interface AccumulatorPartial {
+  /** Rows in the group, including rows whose value is NULL (`count()`). */
+  readonly rows: number
+  /** Non-NULL values (`count(field)`). */
+  readonly count: number
+  /** `sum(field)`: exact decimal text, a whole number, or a double; NULL when there are no values. */
+  readonly sum?: unknown
+  /** `min(field)`, or NULL. */
+  readonly min?: unknown
+  /** `max(field)`, or NULL. */
+  readonly max?: unknown
+}
+
+/**
  * Accumulates one column's values for count/sum/avg/min/max. NULLs (and values that aren't
  * numbers) are skipped, as SQL aggregates do.
  *
@@ -39,6 +58,33 @@ export class Accumulator {
     this.#float = float
   }
 
+  /**
+   * An accumulator from partial aggregates the database computed for one group (`aggregate()`):
+   * the row count, the non-NULL count, and the sum, smallest and largest value when asked for.
+   * Each value is converted exactly as {@link Accumulator.add} converts a row's value (exact
+   * scaled sum for integers and decimals, floating point for doubles), so a result built from SQL
+   * equals the result built from the same rows. A value in any other format is a framework bug:
+   * refused (fail closed), never read as 0.
+   *
+   * @example
+   * resultOf('avg', Accumulator.fromPartial(2, false, { rows: 3, count: 2, sum: '3.75' })) // 1.875
+   */
+  static fromPartial(scale: number, float: boolean, partial: AccumulatorPartial): Accumulator {
+    const acc = new Accumulator(scale, float)
+    acc.rows = partial.rows
+    acc.count = partial.count
+    const sum = parsePartial(partial.sum)
+    if (sum !== undefined) {
+      if (float) acc.#floatSum = sum
+      else acc.#exact = toScaled(partial.sum, sum, scale)
+    }
+    for (const extreme of [partial.min, partial.max]) {
+      const number = parsePartial(extreme)
+      if (number !== undefined) acc.#extend(number)
+    }
+    return acc
+  }
+
   /** Add one row's value (`null` / `undefined` counts the row only). */
   add(value: unknown): void {
     this.rows += 1
@@ -47,6 +93,24 @@ export class Accumulator {
     this.count += 1
     if (this.#float) this.#floatSum += number
     else this.#exact += toScaled(value, number, this.#scale)
+    this.#extend(number)
+  }
+
+  /**
+   * Fold another accumulator in (two database groups that read as one key: equal values the
+   * database stored differently).
+   */
+  merge(other: Accumulator): void {
+    this.rows += other.rows
+    this.count += other.count
+    this.#exact += other.#exact
+    this.#floatSum += other.#floatSum
+    if (other.#min !== undefined) this.#extend(other.#min)
+    if (other.#max !== undefined) this.#extend(other.#max)
+  }
+
+  /** Widen the extremes to include `number`. */
+  #extend(number: number): void {
     if (this.#min === undefined || number < this.#min) this.#min = number
     if (this.#max === undefined || number > this.#max) this.#max = number
   }
@@ -78,6 +142,15 @@ export function toNumber(value: unknown): number | undefined {
   if (typeof value === 'bigint') return Number(value)
   if (typeof value === 'string' && /^-?\d+(\.\d+)?$/.test(value.trim())) return Number(value)
   return undefined
+}
+
+/** A partial value as a number; `undefined` for NULL; anything unreadable is refused. */
+function parsePartial(value: unknown): number | undefined {
+  if (value === null || value === undefined) return undefined
+  const number = toNumber(value)
+  if (number === undefined)
+    throw new TypeError('The database returned a widget aggregate in an unexpected format.')
+  return number
 }
 
 const DECIMAL = /^(-?)(\d+)(?:\.(\d+))?$/
