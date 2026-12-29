@@ -4,7 +4,7 @@
  */
 import type { Policy } from '@strutvane/framework'
 import type { Actor, QueryFilter } from '@strutvane/framework/contracts'
-import { type Connection, Model } from '@strutvane/framework/database'
+import { type Connection, Model, registerSchema } from '@strutvane/framework/database'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import {
   count,
@@ -25,6 +25,7 @@ import {
   openEngine,
   permissions,
   seedInvoices,
+  snapshot,
   TENANT_A,
   type TestPermissions,
   testPolicies,
@@ -273,23 +274,33 @@ describe('class policies decide visibility', () => {
 })
 
 describe('permission names (the resource) follow the framework', () => {
-  class User extends Model('invoices') {}
-  class ApiToken extends Model('invoices') {}
+  class User extends Model('users' as 'invoices') {}
+  class ApiToken extends Model('api_tokens' as 'invoices') {}
 
-  test('the default resource is the class name in lowerCamel', () => {
-    expect(permissionNameOf(Invoice)).toBe('invoice')
-    expect(permissionNameOf(ApiToken)).toBe('apiToken')
-    expect(stat({ name: 'n', label: 'N', model: Invoice, aggregate: count() }).resource).toBe(
-      'invoice',
-    )
-  })
+  /** The fixture schema plus identity tables, so their resource names come from their tables. */
+  function registerIdentityTables(): void {
+    const invoices = snapshot.tables['invoices']
+    if (invoices === undefined) throw new Error('fixture has no invoices table')
+    registerSchema({
+      ...snapshot,
+      tables: {
+        ...snapshot.tables,
+        users: { ...invoices, name: 'users' },
+        api_tokens: { ...invoices, name: 'api_tokens' },
+      },
+    })
+  }
 
-  test('a bare Model() has no name of its own and is refused', () => {
+  test('a bare Model() has no class name for its policy and is refused', () => {
     expect(() => permissionNameOf(Model('invoices'))).toThrow(DashboardsDefinitionError)
+    expect(() =>
+      stat({ name: 'n', label: 'N', model: Model('invoices'), aggregate: count() }),
+    ).toThrow(DashboardsDefinitionError)
   })
 
   test('identity models excluded from a wildcard grant stay unreachable', async () => {
     const connection = await openEngine('sqlite')
+    registerIdentityTables()
     try {
       const excluded = new Set(['user', 'apiToken', 'session', 'auditEvent'])
       // Like @strutvane/auth: `*` grants every `<resource>.viewAny` except the excluded resources.

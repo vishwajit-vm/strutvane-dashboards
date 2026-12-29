@@ -145,8 +145,8 @@ interface WidgetBase<TModel extends DashboardModel> {
   /**
    * The permission resource: the actor needs `<resource>.viewAny` (or a non-empty row filter for
    * it), and that row filter is applied. Default: the model's permission name, as the framework
-   * names it (the class name in lowerCamel: `Invoice` → `invoice`, `ApiToken` → `apiToken`), so
-   * the grants and exclusions written for the CRUD API apply to dashboards unchanged.
+   * names it, from the table (`invoices` → `invoice`, `api_tokens` → `apiToken`; see
+   * `permissionNameOf`), so the grants and exclusions written for the CRUD API apply unchanged.
    */
   readonly resource?: string
   /** Grid columns to span, 1–12. Default 3 for stats, 6 for trends and tables. */
@@ -271,15 +271,29 @@ export function dashboardPermissions(dashboards: readonly Dashboard[]): readonly
 }
 
 /**
- * The framework's permission name for a model: its class name in lowerCamel (`Invoice` →
- * `invoice`). The model must be a **named class** (`class Invoice extends Model('invoices') {}`):
- * the framework keys policies and permissions by the class name, and a bare `Model('invoices')`
- * would share one name with every other bare model, so it is refused.
+ * The framework's permission name for a model: the resource name of its **table**, as the
+ * framework's CRUD API, resource catalog (`ResourceDescription.type`) and role map use it. It is
+ * `Model.metadata().model` (singular PascalCase of the table, Laravel's rule) in lowerCamel:
+ * `invoices` → `invoice`, `order_items` → `orderItem`, `people` → `person`. It never depends on
+ * the class name (`class Bill extends Model('invoices')` is still `invoice`), so the grants written
+ * for the model's API (`'invoice.*'`) open its widgets, and `@strutvane/charts` asks for the same
+ * name. Earlier versions used the class name (vishwajit-vm/strutvane-dashboards#13).
+ *
+ * The model must still be a **named class** (`class Invoice extends Model('invoices') {}`),
+ * because its class policy is looked up by the class name; a bare `Model('invoices')` is refused.
+ * Reads the registered schema, so call it after boot (widgets resolve their default resource on
+ * first use, not at import).
  *
  * @example
  * permissionNameOf(Invoice) // 'invoice'
  */
 export function permissionNameOf(model: DashboardModel): string {
+  const name = asModel(namedModel(model)).metadata().model
+  return name.charAt(0).toLowerCase() + name.slice(1)
+}
+
+/** Refuse a model that isn't a named class (its policy is found by the class name). */
+function namedModel(model: DashboardModel): DashboardModel {
   const runtime = asModel(model)
   const name = runtime.name
   if (
@@ -288,9 +302,33 @@ export function permissionNameOf(model: DashboardModel): string {
     !CLASS_NAME.test(name)
   )
     throw new DashboardsDefinitionError(
-      `model "${name}" must be a named class so its policy and permissions can be found: export class Invoice extends Model('invoices') {}.`,
+      `model "${name}" must be a named class so its policy can be found: export class Invoice extends Model('invoices') {}.`,
     )
-  return name.charAt(0).toLowerCase() + name.slice(1)
+  return model
+}
+
+/**
+ * A widget's `resource` as a lazy, memoized property: an explicit `resource` is checked at
+ * definition, the default ({@link permissionNameOf}) is read from the schema on first use,
+ * because widgets are defined at import, before the app registers its schema.
+ */
+function lazyResource(explicit: string | undefined, model: DashboardModel): PropertyDescriptor {
+  let cached = explicit
+  return {
+    enumerable: true,
+    get(): string {
+      cached ??= permissionNameOf(model)
+      return cached
+    },
+  }
+}
+
+/** Copy `base` (keeping its lazy `resource` getter) and add `extra`; spreading would call it. */
+function extend(base: WidgetCore, extra: Omit<Widget, keyof WidgetCore>): Widget {
+  return Object.defineProperties(
+    {},
+    { ...Object.getOwnPropertyDescriptors(base), ...Object.getOwnPropertyDescriptors(extra) },
+  ) as Widget
 }
 const AGGREGATES: readonly string[] = ['count', 'sum', 'avg', 'min', 'max']
 const INTERVALS: readonly string[] = ['hour', 'day', 'week', 'month']
@@ -352,9 +390,9 @@ function baseOf<TModel extends DashboardModel>(
   // The model is part of the shape: refuse a non-model here even when `resource` is given, so the
   // schema check at boot only ever meets real models.
   asModel(def.model)
-  const resource = def.resource ?? permissionNameOf(def.model)
-  if (!RESOURCE.test(resource))
-    fail(where, `resource "${resource}" must be letters, digits, _ and - (max 64).`)
+  if (def.resource === undefined) namedModel(def.model)
+  else if (!RESOURCE.test(def.resource))
+    fail(where, `resource "${def.resource}" must be letters, digits, _ and - (max 64).`)
   const aggregate: Aggregate = def.aggregate
   if (typeof aggregate !== 'object' || aggregate === null || !AGGREGATES.includes(aggregate.fn))
     fail(where, 'aggregate must be count(), sum(field), avg(field), min(field) or max(field).')
@@ -364,18 +402,22 @@ function baseOf<TModel extends DashboardModel>(
       : checkColumnName(where, `${aggregate.fn}() field`, aggregate.field)
   const format = def.format ?? 'number'
   if (!FORMATS.includes(format)) fail(where, 'format must be number, currency or percent.')
-  return {
+  const core: Omit<WidgetCore, 'resource'> = {
     kind,
     name: def.name,
     label: def.label,
     description: def.description ?? null,
     model: def.model,
-    resource,
     fn: aggregate.fn,
     field,
     span: checkWhole(where, 'span', def.span ?? (kind === 'stat' ? 3 : 6), 1, 12),
     format,
   }
+  return Object.defineProperty(
+    core,
+    'resource',
+    lazyResource(def.resource, def.model),
+  ) as WidgetCore
 }
 
 /**
@@ -395,16 +437,17 @@ export function stat<TModel extends DashboardModel>(def: StatDefinition<TModel>)
     def.dateField === undefined ? undefined : checkColumnName(where, 'dateField', def.dateField)
   const periods = dateField === undefined ? [] : checkPeriods(where, def.periods ?? ['30d'])
   return located(
-    Object.freeze({
-      ...base,
-      display: 'stat',
-      dateField,
-      groupBy: undefined,
-      interval: undefined,
-      periods,
-      compare: def.compare === true,
-      limit: 1,
-    }),
+    Object.freeze(
+      extend(base, {
+        display: 'stat',
+        dateField,
+        groupBy: undefined,
+        interval: undefined,
+        periods,
+        compare: def.compare === true,
+        limit: 1,
+      }),
+    ),
     stat,
   )
 }
@@ -436,16 +479,17 @@ export function trend<TModel extends DashboardModel>(def: TrendDefinition<TModel
       )
   }
   return located(
-    Object.freeze({
-      ...base,
-      display: chart,
-      dateField,
-      groupBy: undefined,
-      interval: def.interval,
-      periods,
-      compare: false,
-      limit: 0,
-    }),
+    Object.freeze(
+      extend(base, {
+        display: chart,
+        dateField,
+        groupBy: undefined,
+        interval: def.interval,
+        periods,
+        compare: false,
+        limit: 0,
+      }),
+    ),
     trend,
   )
 }
@@ -467,16 +511,17 @@ export function table<TModel extends DashboardModel>(def: TableDefinition<TModel
     def.dateField === undefined ? undefined : checkColumnName(where, 'dateField', def.dateField)
   const periods = dateField === undefined ? [] : checkPeriods(where, def.periods ?? ['30d'])
   return located(
-    Object.freeze({
-      ...base,
-      display: 'table',
-      dateField,
-      groupBy,
-      interval: undefined,
-      periods,
-      compare: false,
-      limit: checkWhole(where, 'limit', def.limit ?? 10, 1, MAX_LIMIT),
-    }),
+    Object.freeze(
+      extend(base, {
+        display: 'table',
+        dateField,
+        groupBy,
+        interval: undefined,
+        periods,
+        compare: false,
+        limit: checkWhole(where, 'limit', def.limit ?? 10, 1, MAX_LIMIT),
+      }),
+    ),
     table,
   )
 }
