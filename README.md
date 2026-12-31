@@ -143,7 +143,7 @@ A widget is checked twice:
 
 Without a PermissionProvider (for example, before `@strutvane/auth` is installed) every dashboard is closed. Models must be named classes (`export class Invoice extends Model('invoices') {}`), because policies and permissions are found by the class name.
 
-**Rate limits:** the endpoints are answered before route middleware runs, so your `throttle:api` does not cover them. Every request (list, layout and widget data) counts against `rateLimit`; each request has `timeoutMs` in total (access checks and cache included); one user may run two computations at once; identical requests share one computation.
+**Rate limits:** the endpoints are answered before route middleware runs, so your `throttle:api` does not cover them. Every request (list, layout and widget data) counts against `rateLimit`; each request has `timeoutMs` in total (access checks and cache included); one user runs at most two computations at once, and the rest of their requests (a dashboard page asks for every widget together) wait their turn within `timeoutMs`; more than 50 waiting answer 429; identical requests share one computation.
 
 ### Permissions to grant
 

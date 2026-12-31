@@ -16,7 +16,11 @@ import {
 } from '../../src/server/define.ts'
 import { computeWidget } from '../../src/server/engine.ts'
 import { createDashboardsHandler } from '../../src/server/handler.ts'
-import { createLimiter } from '../../src/server/limiter.ts'
+import {
+  createLimiter,
+  MAX_QUEUED_PER_ACTOR,
+  MAX_RUNNING_PER_ACTOR,
+} from '../../src/server/limiter.ts'
 import { DashboardsProblem } from '../../src/server/problems.ts'
 import {
   clearTables,
@@ -490,21 +494,90 @@ describe('expensive queries (DoS)', () => {
     expect(await limiter.compute({ actorKey: 'd', work: async () => 'd' })).toBe('d')
   })
 
-  test('one actor may run at most two computations at once (429); others are unaffected', async () => {
+  test('a dashboard page loading every widget at once gets every widget, twice in a row (dashboards#20)', async () => {
+    const handler = makeHandler()
+    const page = ['revenue', 'invoices', 'daily', 'by_status', 'revenue?period=7d']
+    for (let load = 0; load < 2; load += 1) {
+      const answers = await Promise.all(
+        page.map((widget) => call(handler, `/sales/widgets/${widget}`)),
+      )
+      expect(
+        answers.map((answer) => answer.status),
+        `load ${load + 1}`,
+      ).toEqual([200, 200, 200, 200, 200])
+    }
+  })
+
+  test('one actor runs at most two computations at once; the rest wait their turn (dashboards#20)', async () => {
+    // A dashboard page asks for every widget at once: five requests must all load, two at a time.
     const limiter = createLimiter({ rateLimit: false, maxConcurrent: 4, timeoutMs: 2000 })
+    let running = 0
+    let peak = 0
     const release: (() => void)[] = []
-    const hold = (actorKey: string) =>
+    const hold = (actorKey: string, i: number) =>
       limiter.compute({
         actorKey,
+        work: async () => {
+          running += 1
+          peak = Math.max(peak, running)
+          await new Promise<void>((resolve) => release.push(resolve))
+          running -= 1
+          return i
+        },
+      })
+    const page = Array.from({ length: 5 }, (_, i) => hold('a', i))
+    while (release.length < 2) await new Promise((resolve) => setTimeout(resolve, 1))
+    // Another actor is not held up by a's queue.
+    const other = hold('b', 99)
+    while (release.length < 3) await new Promise((resolve) => setTimeout(resolve, 1))
+    expect(running).toBe(3)
+    while (release.length > 0 || running > 0) {
+      release.shift()?.()
+      await new Promise((resolve) => setTimeout(resolve, 1))
+    }
+    expect(await Promise.all(page)).toEqual([0, 1, 2, 3, 4])
+    expect(await other).toBe(99)
+    expect(peak).toBe(3)
+  })
+
+  test('one actor still cannot queue without bound (429 past the per-actor queue)', async () => {
+    const limiter = createLimiter({ rateLimit: false, maxConcurrent: 4, timeoutMs: 2000 })
+    const release: (() => void)[] = []
+    const hold = () =>
+      limiter.compute({
+        actorKey: 'a',
         work: () => new Promise<void>((resolve) => release.push(resolve)),
       })
-    const running = [hold('a'), hold('a')]
-    const third = await hold('a').catch((e: unknown) => e)
-    expect((third as DashboardsProblem).code).toBe('rate_limited')
-    const other = hold('b')
-    while (release.length < 3) await new Promise((resolve) => setTimeout(resolve, 1))
-    for (const done of release.splice(0)) done()
-    await Promise.all([...running, other])
+    const queued = Array.from({ length: MAX_RUNNING_PER_ACTOR + MAX_QUEUED_PER_ACTOR }, hold)
+    const refused = await hold().catch((e: unknown) => e)
+    expect((refused as DashboardsProblem).code).toBe('rate_limited')
+    let settled = false
+    const all = Promise.all(queued).then(() => {
+      settled = true
+    })
+    while (!settled) {
+      release.shift()?.()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    await all
+  })
+
+  test('a computation waiting for its actor turn gives up when its request aborts', async () => {
+    const limiter = createLimiter({ rateLimit: false, maxConcurrent: 4, timeoutMs: 40 })
+    const never = () => new Promise<void>(() => undefined)
+    const busy = [
+      limiter.compute({ actorKey: 'a', work: never }),
+      limiter.compute({ actorKey: 'a', work: never }),
+    ]
+    const client = new AbortController()
+    const aborted = limiter.compute({ actorKey: 'a', signal: client.signal, work: async () => 1 })
+    client.abort()
+    expect(((await aborted.catch((e: unknown) => e)) as DashboardsProblem).code).toBe(
+      'service_unavailable',
+    )
+    for (const stuck of busy) await stuck.catch(() => undefined)
+    // Every turn was handed back: the actor runs again.
+    expect(await limiter.compute({ actorKey: 'a', work: async () => 'again' })).toBe('again')
   })
 
   test('identical requests share one computation', async () => {
