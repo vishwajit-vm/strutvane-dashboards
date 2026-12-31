@@ -1,5 +1,9 @@
 # strutvane-dashboards
 
+[![npm](https://img.shields.io/npm/v/@strutvane/dashboards)](https://www.npmjs.com/package/@strutvane/dashboards)
+
+**npm:** [`@strutvane/dashboards`](https://www.npmjs.com/package/@strutvane/dashboards) · **Changelog:** [CHANGELOG.md](CHANGELOG.md) · **Docs:** [strutvane-docs.vercel.app](https://strutvane-docs.vercel.app/)
+
 **Admin dashboards for Strutvane apps**: declare stat cards (with a comparison to the previous period), trends over time buckets and top-N tables in code; the server computes them from your models, inside the tenant and the user's permissions, and serves them as JSON for `@strutvane/ui` (think Filament widgets or Nova metrics).
 
 | | |
