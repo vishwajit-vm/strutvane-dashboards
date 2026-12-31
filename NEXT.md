@@ -1,6 +1,36 @@
-# NEXT.md: `@strutvane/dashboards` (active branch: `fix/0.2.1-widget-isolation`, 0.2.1)
+# NEXT.md: `@strutvane/dashboards` (active branch: `feat/sql-aggregates`, minor)
 
 Newest branch first. Older sections below are history of earlier branches (0.1.0 → 0.2.0).
+
+## `feat/sql-aggregates` (2026-12-29, agent for the account A coordinator): SQL aggregates (RFC-0014), not merged
+
+- **Done:**
+  - `src/server/engine.ts`: every widget is one framework `aggregate()` statement per window.
+    - stat: ungrouped;
+    - trend: grouped by `bucket(dateField, interval, { timeZone: 'UTC' })`; `hour` on a DATE column asks `day`, because the framework refuses `hour` there and every row is at midnight;
+    - table: grouped by its column, with all groups fetched (≤ `maxGroups`) and ranked in JS, so `compareKeys` tie-breaks and averages are unchanged.
+  - Per-group partials (rows, `count(field)`, `sum`, `min`, `max`) go through `Accumulator.fromPartial`, and `merge()` folds two database groups that read as one key. `avg` is computed from the exact sum and the count; the framework's own avg has another scale.
+  - Rows are still read (≤ `maxRows`) in three cases:
+    - a record-reading policy `view`;
+    - a string table on MySQL/MariaDB, where collation would merge values (`groupsByCollation`);
+    - `not_aggregatable`, a decimal of precision > 15 on SQLite.
+  - The signal is passed to `withSignal()`.
+  - `maxGroups` added to the handler, provider config (1..1,000,000) and installer template. `aggregate_too_many_groups` → `payload_too_large` 422, with the catalog message saying "too many groups or records".
+  - The peer was already `^0.5.0`, so no bump.
+- **Tests:**
+  - `test/support/legacy-engine.ts`: the 0.2 engine, verbatim.
+  - `test/server/equivalence.test.ts`: old vs new on node:sqlite and PGlite.
+    - Every fn over decimal/integer/double; stats ± period/compare; trends hour/day/week/month on DATE and TIMESTAMP; tables over 6 group kinds × 3 limits.
+    - Run with and without a policy filter, with a `view` (row path, `aggregate` never called) and with a forced `not_aggregatable` fallback, plus a guard that the SQL path ran.
+  - `test/server/sql-path.test.ts`: the signal reaches the builder (an aborted signal whose own `throwIfAborted` is silenced still gives `QueryAbortedError`); `groupsByCollation`; `fromPartial`/`merge`; refusal of a bad format.
+  - `test/integration/posts.test.ts`: SQL vs legacy on MySQL 8.4 / PostgreSQL 18.
+  - engine/security tests moved from `maxRows` to `maxGroups`.
+- **Follow-ups (framework):**
+  - a run-time-name entry for `aggregate()` (RFC-0014 §1; one documented type widening in `aggregateRows`);
+  - collation-free string group keys on MySQL/MariaDB;
+  - named time zones;
+  - the exact `Accumulator` is duplicated with `@strutvane/charts` and belongs in the framework.
+- **How to verify:** `npm ci`, `npm run ci`; `npm run test:integration` (Docker).
 
 ## `feat/print-team-grants` (2026-12-23): print the team-role grants (vishwajit-vm/strutvane-auth#29)
 

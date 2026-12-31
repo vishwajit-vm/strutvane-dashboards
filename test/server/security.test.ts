@@ -3,7 +3,7 @@
  * through aggregates, injection through parameters and paths, and expensive-query DoS. Tenant
  * isolation runs on both engines (PostgreSQL via PGlite, and SQLite).
  */
-import { type Connection, currentTenant } from '@strutvane/framework/database'
+import { type Connection, currentTenant, runWithTenant } from '@strutvane/framework/database'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import {
   count,
@@ -384,10 +384,32 @@ describe('expensive queries (DoS)', () => {
     await connection.close()
   })
 
-  test('a widget over more rows than maxRows answers 422, without reading them all', async () => {
+  test('a table over more groups than maxGroups answers 422, never a truncated table', async () => {
+    // A second status, so the table has two groups (soft-deleted again afterwards).
+    const [extra] = await seedInvoices(TENANT_A, [{ total: '1.00', status: 'sent' }])
+    try {
+      const answer = await call(makeHandler({}, { maxGroups: 1 }), '/sales/widgets/by_status')
+      expect(answer.status).toBe(422)
+      expect(answer.body['code']).toBe('payload_too_large')
+      expect(answer.body['detail']).toMatch(/too many groups/)
+      expect(
+        (await call(makeHandler({}, { maxGroups: 2 }), '/sales/widgets/by_status')).status,
+      ).toBe(200)
+    } finally {
+      await runWithTenant(TENANT_A, async () => extra?.delete())
+    }
+  })
+
+  test('a sum over more rows than maxRows is one SQL statement, not a row read', async () => {
     const answer = await call(makeHandler({}, { maxRows: 10 }), '/sales/widgets/revenue')
-    expect(answer.status).toBe(422)
-    expect(answer.body['code']).toBe('payload_too_large')
+    expect(answer.status).toBe(200)
+  })
+
+  test('maxGroups outside the framework bounds fails at boot', () => {
+    for (const maxGroups of [0, 1.5, 1_000_001, Number.NaN])
+      expect(() => makeHandler({}, { maxGroups }), String(maxGroups)).toThrow(
+        /maxGroups must be a whole number from 1 to 1000000/,
+      )
   })
 
   test('the per-actor rate limit answers 429 with Retry-After; other actors are unaffected', async () => {

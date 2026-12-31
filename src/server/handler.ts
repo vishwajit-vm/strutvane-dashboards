@@ -104,7 +104,7 @@ import {
   widgetSchemaToken,
   widgetSource,
 } from './define.ts'
-import { computeWidget, DEFAULT_MAX_ROWS } from './engine.ts'
+import { computeWidget, DEFAULT_MAX_GROUPS, DEFAULT_MAX_ROWS, MAX_GROUPS_LIMIT } from './engine.ts'
 import {
   createLimiter,
   DEFAULT_MAX_CONCURRENT,
@@ -145,7 +145,16 @@ export interface DashboardsHandlerOptions {
   readonly cache?: DashboardsCache
   /** Seconds to cache a widget result. Default {@link DEFAULT_CACHE_TTL}. */
   readonly cacheTtl?: number
-  /** The most rows one widget may read. Default {@link DEFAULT_MAX_ROWS}. */
+  /**
+   * The most groups one table widget may have; more is a 422, never a truncated table. Default
+   * {@link DEFAULT_MAX_GROUPS}.
+   */
+  readonly maxGroups?: number
+  /**
+   * The most rows one widget may read where rows are still read (a record-reading `view`, a string
+   * table on MySQL/MariaDB, a decimal SQLite can't sum exactly; see `engine.ts`). Default
+   * {@link DEFAULT_MAX_ROWS}.
+   */
   readonly maxRows?: number
   /** Requests (every endpoint) per actor per minute, or `false`. Default {@link DEFAULT_RATE_LIMIT}. */
   readonly rateLimit?: number | false
@@ -192,6 +201,12 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
   const byName = new Map(dashboards.map((d) => [d.name, d]))
   const cacheTtl = options.cacheTtl ?? DEFAULT_CACHE_TTL
   const maxRows = options.maxRows ?? DEFAULT_MAX_ROWS
+  const maxGroups = options.maxGroups ?? DEFAULT_MAX_GROUPS
+  // The framework's own bounds for maxGroups: refused at boot, not on the first request.
+  if (!Number.isSafeInteger(maxGroups) || maxGroups < 1 || maxGroups > MAX_GROUPS_LIMIT)
+    throw new TypeError(
+      `createDashboardsHandler: maxGroups must be a whole number from 1 to 1000000; got ${String(maxGroups)}.`,
+    )
   const now = options.now ?? (() => new Date())
   const limiter = createLimiter({
     rateLimit: options.rateLimit ?? DEFAULT_RATE_LIMIT,
@@ -519,6 +534,7 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
             filter: scope.filter,
             view: scope.view,
             maxRows,
+            maxGroups,
             now: now(),
             signal: computeSignal,
           }),
