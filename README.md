@@ -9,7 +9,7 @@
 | | |
 |---|---|
 | Package | [`@strutvane/dashboards`](https://www.npmjs.com/package/@strutvane/dashboards) (plain 0.x on npm; changes in the [CHANGELOG](CHANGELOG.md)) |
-| Needs | `@strutvane/framework` ^0.5.0 (peer) |
+| Needs | `@strutvane/framework` ^0.5.0 || ^0.6.0 (peer) |
 | Part of | [Strutvane](https://github.com/vishwajit-vm/strutvane), a TypeScript framework and package ecosystem for B2B apps, in the spirit of Laravel |
 | Design | [`RFC.md`](RFC.md) (scope, threat model, framework gaps) |
 | Docs | https://strutvane-docs.vercel.app/ |
@@ -21,7 +21,7 @@
 node strut add dashboards
 ```
 
-`node strut add` installs the npm package and runs its installer in one step. On framework 0.5, `npm install @strutvane/dashboards` followed by `node strut install:dashboards` does the same. Dashboards 0.2 needs `@strutvane/framework` `^0.5.0`.
+`node strut add` installs the npm package and runs its installer in one step. On framework 0.5, `npm install @strutvane/dashboards` followed by `node strut install:dashboards` does the same. Dashboards 0.2 needs `@strutvane/framework` `^0.5.0 || ^0.6.0`.
 
 The installer writes `config/dashboards.ts`, `app/dashboards/index.ts`, `app/providers/dashboards.provider.ts`, adds `DASHBOARDS_CACHE_TTL` to `.env` and `.env.example`, and registers the provider. Running it twice changes nothing. It never edits your policies (`app/policies/*`).
 
