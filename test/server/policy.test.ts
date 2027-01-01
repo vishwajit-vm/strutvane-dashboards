@@ -3,7 +3,7 @@
  * API uses (viewAny, list scope, readable fields, per-row view), ANDed with the PermissionProvider.
  */
 import type { Policy } from '@strutvane/framework'
-import type { Actor, QueryFilter } from '@strutvane/framework/contracts'
+import type { Actor, Decision, QueryFilter } from '@strutvane/framework/contracts'
 import { type Connection, Model } from '@strutvane/framework/database'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import {
@@ -162,6 +162,135 @@ describe('class policies decide visibility', () => {
     expect(await answerValue(yes, '/sales/widgets/revenue')).toBe(10)
     const no = handlerWith({ before: () => false, viewAny: () => true, viewScope: () => true })
     expect((await call(no, '/sales/widgets/revenue')).status).toBe(404)
+  })
+
+  // Policy results: only a literal `true` admits. `before()` answers for `view` only here (it falls
+  // through for `viewAny`, which the policy's own method allows), so the answer reaches the list
+  // scope; `viewScope` would allow every row, so any row counted means the answer admitted.
+  test.each([
+    ['a string', 'yes'],
+    ['an empty object', {}],
+    ['an object', { allowed: true }],
+    ['a number', 1],
+    ['an array', [true]],
+    ['a promise (an async before)', Promise.resolve(true)],
+    ['null', null],
+    ['false', false],
+  ])('before() answering %s for view admits no row', async (_label, answer: unknown) => {
+    const handler = handlerWith({
+      before: (_user: Actor | null, ability: string) => (ability === 'view' ? answer : undefined),
+      viewAny: () => true,
+      viewScope: () => true,
+    } as unknown as Policy<unknown>)
+    expect(await answerValue(handler, '/sales/widgets/invoices')).toBe(0)
+    // And it never skips the policy's readable fields the way a literal `true` does.
+    const bounded = handlerWith({
+      before: (_user: Actor | null, ability: string) => (ability === 'view' ? answer : undefined),
+      viewAny: () => true,
+      viewScope: () => true,
+      readableFields: () => ['status'],
+    } as unknown as Policy<unknown>)
+    expect((await call(bounded, '/sales/widgets/revenue')).status).toBe(404)
+  })
+
+  test('before() answering a literal true for view reads every row and every field', async () => {
+    const handler = handlerWith({
+      before: (_user: Actor | null, ability: string) => (ability === 'view' ? true : undefined),
+      viewAny: () => true,
+      readableFields: () => ['status'],
+    })
+    expect(await answerValue(handler, '/sales/widgets/invoices')).toBe(1)
+    expect(await answerValue(handler, '/sales/widgets/revenue')).toBe(10)
+  })
+
+  test('a before() answering a rejected promise for view admits no row and leaves no unhandled rejection', async () => {
+    const handler = handlerWith({
+      before: (_user: Actor | null, ability: string) =>
+        ability === 'view' ? Promise.reject(new Error('policy store unavailable')) : undefined,
+      viewAny: () => true,
+      viewScope: () => true,
+    } as unknown as Policy<unknown>)
+    const unhandled: unknown[] = []
+    const record = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', record)
+    try {
+      expect(await answerValue(handler, '/sales/widgets/invoices')).toBe(0)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    } finally {
+      process.off('unhandledRejection', record)
+    }
+    expect(unhandled).toEqual([])
+  })
+
+  test('an async before() is refused outright (the gate sees a promise, not true)', async () => {
+    const handler = handlerWith({
+      before: async () => true,
+      viewAny: () => true,
+      viewScope: () => true,
+    } as unknown as Policy<unknown>)
+    expect((await call(handler, '/sales/widgets/invoices')).status).toBe(404)
+    expect((await call(handler, '/sales')).body['widgets']).toEqual([])
+  })
+
+  test('a before() that throws answers 500, never "allowed"', async () => {
+    const always = handlerWith({
+      before: () => {
+        throw new Error('policy store unavailable')
+      },
+      viewAny: () => true,
+      viewScope: () => true,
+    })
+    expect((await call(always, '/sales/widgets/invoices')).status).toBe(500)
+    const onView = handlerWith({
+      before: (_user: Actor | null, ability: string) => {
+        if (ability === 'view') throw new Error('policy store unavailable')
+        return undefined
+      },
+      viewAny: () => true,
+      viewScope: () => true,
+    })
+    expect((await call(onView, '/sales/widgets/invoices')).status).toBe(500)
+  })
+
+  test.each([
+    ['allowed: a string', { allowed: 'yes', reason: 'x' }],
+    ['allowed: a number', { allowed: 1, reason: 'x' }],
+    ['allowed: an object', { allowed: {}, reason: 'x' }],
+    ['a bare string', 'yes'],
+    ['a bare true', true],
+    ['null', null],
+  ])('a PermissionProvider answering %s grants nothing', async (_label, decision: unknown) => {
+    const odd = {
+      ...permissions(),
+      can: async () => decision as Decision,
+    }
+    const handler = createDashboardsHandler({
+      dashboards: [sales],
+      permissions: odd,
+      policies: testPolicies({ Invoice: OPEN_POLICY }),
+      now: () => NOW,
+      rateLimit: false,
+    })
+    expect((await call(handler, '/sales')).status).toBe(404)
+    expect((await call(handler, '/sales/widgets/invoices')).status).toBe(404)
+    // The widget's own `invoice.viewAny` check: the dashboard opens, the model permission is odd
+    // and its row filter is "no rows", so the widget is hidden.
+    const base = permissions({ filters: { invoice: { op: 'false' } } })
+    const widgetOnly = createDashboardsHandler({
+      dashboards: [sales],
+      permissions: {
+        ...base,
+        can: async (actor, action) =>
+          action === 'invoice.viewAny' ? (decision as Decision) : base.can(actor, action),
+      },
+      policies: testPolicies({ Invoice: OPEN_POLICY }),
+      now: () => NOW,
+      rateLimit: false,
+    })
+    expect((await call(widgetOnly, '/sales')).status).toBe(200)
+    expect((await call(widgetOnly, '/sales/widgets/invoices')).status).toBe(404)
   })
 
   test('a record-less view() decides the list scope once; one that reads the record fails closed', async () => {

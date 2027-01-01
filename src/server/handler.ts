@@ -238,7 +238,16 @@ export function createDashboardsHandler(options: DashboardsHandlerOptions): Dash
     }
     return {
       can: (permission) =>
-        once(`can|${permission}`, async () => (await permissions.can(actor, permission)).allowed),
+        once(`can|${permission}`, async () => {
+          const decision: unknown = await permissions.can(actor, permission)
+          // Only a literal `allowed: true` admits: a provider answering `'yes'`, `1` or an object
+          // (a JavaScript provider, a bug) is a refusal, never a grant by truthiness.
+          return (
+            typeof decision === 'object' &&
+            decision !== null &&
+            Reflect.get(decision, 'allowed') === true
+          )
+        }),
       filterFor: (permission, resource) =>
         once(`filter|${permission}|${resource}`, () =>
           permissions.filterFor(actor, permission, resource),
