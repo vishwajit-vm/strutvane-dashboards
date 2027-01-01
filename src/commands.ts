@@ -226,6 +226,9 @@ export function dashboardsCommands(): AnyCommand[] {
     args: { name: { description: 'Lowercase letters, digits, - and _', required: true } },
     examples: ['node strut make:dashboard sales'],
     requiresProject: true,
+    // It honours --dry-run, so it says so: framework 0.6.2+ refuses --dry-run for commands
+    // that don't declare it (dry_run_unsupported). Older frameworks ignore the field.
+    supportsDryRun: true,
     async run(ctx) {
       const name = ctx.args.name
       const problem = nameProblem(name)

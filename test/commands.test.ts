@@ -94,6 +94,8 @@ describe('make:dashboard', () => {
     expect((await make(root, 'sales')).exitCode).toBe(4)
     expect((await make(root, '../evil')).exitCode).toBe(2)
     expect((await make(root, 'Sales')).exitCode).toBe(2)
+    // // The CLI passes --dry-run only to commands that declare it (framework 0.6.2+).
+    expect(commands.find((c) => c.name === 'make:dashboard')?.supportsDryRun).toBe(true)
     const dry = await make(root, 'ops', true)
     expect(dry.lines.join('')).toContain('Would create')
     expect(() => readFileSync(join(root, 'app', 'dashboards', 'ops.ts'))).toThrow()
