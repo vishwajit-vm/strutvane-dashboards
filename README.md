@@ -13,7 +13,7 @@
 | Part of | [Strutvane](https://github.com/vishwajit-vm/strutvane), a TypeScript framework and package ecosystem for B2B apps, in the spirit of Laravel |
 | Design | [`RFC.md`](RFC.md) (scope, threat model, framework gaps) |
 | Docs | https://strutvane-docs.vercel.app/ |
-| License | MIT |
+| License | MIT © Vishwajit Mall |
 
 ## Install
 
@@ -215,3 +215,9 @@ When a request runs out of time (`timeoutMs`), its running statement is cancelle
 npm ci
 npm run ci   # Biome, tsc, Vitest with coverage (real SQLite and PGlite), tsdown
 ```
+
+## Author
+
+Strutvane is created and maintained by **Vishwajit Mall** — [@vishwajitvm](https://github.com/vishwajitvm) · vishwajitmall50@gmail.com
+
+Trademarks: see [TRADEMARKS.md](TRADEMARKS.md).
