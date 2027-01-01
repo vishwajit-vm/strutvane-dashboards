@@ -13,8 +13,12 @@
  *   503 instead of piling up. **A slot is freed the moment its time runs out**: the abandoned work
  *   is told through its `AbortSignal` (the engine stops before its next query) and its result is
  *   ignored, so one slow query can't hold a slot past the limit;
- * - **at most {@link MAX_IN_FLIGHT_PER_ACTOR} computations per actor**, so one actor can't take
- *   every slot; more answer 429;
+ * - **at most {@link MAX_RUNNING_PER_ACTOR} computations per actor at once**, so one actor can't
+ *   take every slot. The actor's further computations **wait their turn** (bounded by the time
+ *   limit and their request's signal, like the shared queue) instead of being refused: a dashboard
+ *   page asks for all its widgets at once, and refusing all but two showed "Too many dashboard
+ *   requests" on a normal page load (dashboards#20). Only past {@link MAX_QUEUED_PER_ACTOR}
+ *   waiting computations does the actor get 429;
  * - **coalescing**: identical requests (same cache key: same tenant, actor, row filter, widget and
  *   period) share one computation instead of running it again.
  *
@@ -29,8 +33,13 @@ import { DashboardsProblem } from './problems.ts'
 export const DEFAULT_RATE_LIMIT = 120
 export const DEFAULT_MAX_CONCURRENT = 4
 export const DEFAULT_TIMEOUT_MS = 10_000
-/** Computations one actor may have running or queued at once. */
-export const MAX_IN_FLIGHT_PER_ACTOR = 2
+/** Computations one actor may have running at once (its share of the shared slots). */
+export const MAX_RUNNING_PER_ACTOR = 2
+/**
+ * Computations one actor may have waiting for its turn; more answer 429. One page of the largest
+ * dashboard (50 widgets, `define.ts`) fits.
+ */
+export const MAX_QUEUED_PER_ACTOR = 50
 /** Waiting computations allowed per running slot before new ones are refused. */
 const QUEUE_PER_SLOT = 8
 /** Actors remembered by the rate limiter; older windows are dropped first. */
@@ -83,44 +92,29 @@ export interface Limiter {
 export function createLimiter(options: LimiterOptions): Limiter {
   const now = options.now ?? Date.now
   const windows = new Map<string, { start: number; count: number }>()
-  const inFlight = new Map<string, number>()
+  const actors = new Map<string, Gate>()
   const shared = new Map<string, Promise<unknown>>()
-  let running = 0
-  const waiting: (() => void)[] = []
+  const slots: Gate = { running: 0, waiting: [] }
 
-  const release = (): void => {
-    const next = waiting.shift()
-    if (next === undefined) running -= 1
-    else next()
-  }
+  const release = (): void => handOver(slots)
 
-  /** Take a slot, or wait for one until the time limit or `signal` gives up (then 503). */
+  /** Take a shared slot, or wait for one until the time limit or `signal` gives up (then 503). */
   const acquire = async (signal: AbortSignal | undefined): Promise<void> => {
-    if (running < options.maxConcurrent) {
-      running += 1
+    if (slots.running < options.maxConcurrent) {
+      slots.running += 1
       return
     }
-    if (waiting.length >= options.maxConcurrent * QUEUE_PER_SLOT) throw unavailable()
-    await new Promise<void>((resolve, reject) => {
-      const give = (): void => {
-        resolve()
-        cleanup()
-      }
-      const quit = (): void => {
-        const at = waiting.indexOf(give)
-        if (at >= 0) waiting.splice(at, 1)
-        cleanup()
-        reject(unavailable())
-      }
-      const timer = setTimeout(quit, options.timeoutMs)
-      const cleanup = (): void => {
-        clearTimeout(timer)
-        signal?.removeEventListener('abort', quit)
-      }
-      signal?.addEventListener('abort', quit, { once: true })
-      waiting.push(give)
-      if (signal?.aborted === true) quit()
-    })
+    if (slots.waiting.length >= options.maxConcurrent * QUEUE_PER_SLOT) throw unavailable()
+    await waitTurn(slots, signal, options.timeoutMs)
+  }
+
+  /** Take one of the actor's turns, or wait for one (bounded like {@link acquire}). */
+  const takeTurn = async (gate: Gate, signal: AbortSignal | undefined): Promise<void> => {
+    if (gate.running < MAX_RUNNING_PER_ACTOR) {
+      gate.running += 1
+      return
+    }
+    await waitTurn(gate, signal, options.timeoutMs)
   }
 
   const run = async <T>(task: ComputeTask<T>): Promise<T> => {
@@ -182,22 +176,67 @@ export function createLimiter(options: LimiterOptions): Limiter {
     async compute<T>(task: ComputeTask<T>): Promise<T> {
       const existing = task.key === undefined ? undefined : shared.get(task.key)
       if (existing !== undefined) return raceSignal(existing as Promise<T>, task.signal)
-      const count = inFlight.get(task.actorKey) ?? 0
-      if (count >= MAX_IN_FLIGHT_PER_ACTOR)
+      const gate = actors.get(task.actorKey) ?? { running: 0, waiting: [] }
+      if (gate.waiting.length >= MAX_QUEUED_PER_ACTOR)
         throw new DashboardsProblem('rate_limited', [], { retryAfter: 1 })
-      inFlight.set(task.actorKey, count + 1)
-      const promise = run(task).finally(() => {
-        const left = (inFlight.get(task.actorKey) ?? 1) - 1
-        if (left <= 0) inFlight.delete(task.actorKey)
-        else inFlight.set(task.actorKey, left)
-        if (task.key !== undefined && shared.get(task.key) === promise) shared.delete(task.key)
-      })
+      actors.set(task.actorKey, gate)
+      const promise = takeTurn(gate, task.signal)
+        .then(() => run(task).finally(() => handOver(gate)))
+        .finally(() => {
+          // Forget an idle actor, so the map only holds actors with work.
+          if (gate.running === 0 && gate.waiting.length === 0) actors.delete(task.actorKey)
+          if (task.key !== undefined && shared.get(task.key) === promise) shared.delete(task.key)
+        })
       // A follower may be the only one still listening: the rejection must never go unhandled.
       promise.catch(() => undefined)
       if (task.key !== undefined) shared.set(task.key, promise)
       return raceSignal(promise, task.signal)
     },
   }
+}
+
+/**
+ * A counted resource with a FIFO queue: the shared computation slots, or one actor's turns.
+ * `running` counts holders; a waiter is a function that hands it the turn.
+ */
+interface Gate {
+  running: number
+  readonly waiting: (() => void)[]
+}
+
+/** Give the turn to the next waiter (the count stays), or free it. */
+function handOver(gate: Gate): void {
+  const next = gate.waiting.shift()
+  if (next === undefined) gate.running -= 1
+  else next()
+}
+
+/**
+ * Wait in `gate`'s queue until {@link handOver} gives this waiter the turn. Gives up (503) at
+ * `timeoutMs` or when `signal` aborts, and then leaves the queue, so nobody abandoned keeps a
+ * place in it.
+ */
+function waitTurn(gate: Gate, signal: AbortSignal | undefined, timeoutMs: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const give = (): void => {
+      resolve()
+      cleanup()
+    }
+    const quit = (): void => {
+      const at = gate.waiting.indexOf(give)
+      if (at >= 0) gate.waiting.splice(at, 1)
+      cleanup()
+      reject(unavailable())
+    }
+    const timer = setTimeout(quit, timeoutMs)
+    const cleanup = (): void => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', quit)
+    }
+    signal?.addEventListener('abort', quit, { once: true })
+    gate.waiting.push(give)
+    if (signal?.aborted === true) quit()
+  })
 }
 
 function unavailable(): DashboardsProblem {
