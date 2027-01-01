@@ -139,6 +139,8 @@ A widget is checked twice:
    - your **PermissionProvider**: `<model>.viewAny` (the model's permission name, e.g. `invoice.viewAny` for `class Invoice`), whose row filter also applies to the numbers, and its readable fields (`filterableFields`) when it implements them: every column the widget reads must be among them, and an empty set means nothing is readable.
 
    So a widget never counts a row, or sums a field, the user couldn't see through the API. A widget the user may not see is absent from the layout and answers 404, like one that doesn't exist.
+
+   Only a literal `true` allows, as in the framework's gate: a policy's `before()` answering `true` reads every row, `undefined` falls through to `viewScope`, and anything else (`false`, `null`, a string, an object, a number, a promise from an `async before()`) shows no rows. The same holds for the PermissionProvider: only `{ allowed: true }` grants.
 4. Every number is computed inside the request's tenant; without a tenant, tenant-scoped widgets answer 403.
 
 Without a PermissionProvider (for example, before `@strutvane/auth` is installed) every dashboard is closed. Models must be named classes (`export class Invoice extends Model('invoices') {}`), because policies and permissions are found by the class name.

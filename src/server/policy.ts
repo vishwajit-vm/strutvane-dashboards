@@ -21,6 +21,11 @@
  * a `view` that reads the record with no `viewScope`, or malformed `readableFields` throw, and the
  * handler answers 500 (logged), never "allowed".
  *
+ * **Policy results: only a literal `true` admits**, as in the framework's gate (`allows()`):
+ * `before()` answering `true` reads every row, `undefined` falls through to `viewScope` / `view`,
+ * and anything else (`false`, `null`, a string, an object, a number, a promise from an async
+ * `before`) is "no rows". A truthiness test would turn any non-empty answer into "every row".
+ *
  * @module
  */
 import { allows, hasAdminRole, type Policy } from '@strutvane/framework'
@@ -72,7 +77,12 @@ export async function policyAccess(
 ): Promise<PolicyAccess | undefined> {
   const policy = (await policies.discover(model)) ?? ADMIN_ONLY_POLICY
   if (!(await allows(policy, 'viewAny', actor))) return undefined
-  const early = policy.before?.(actor, 'view')
+  // `unknown`, not the declared `boolean | undefined`: a JavaScript policy, an `any`-typed one or an
+  // async `before` can answer anything, so every use below compares with a literal.
+  const early: unknown = policy.before?.(actor, 'view')
+  // A promise is a refusal (below), never awaited: mark its rejection handled so a failing async
+  // `before` can't bring the process down under `--unhandled-rejections=strict`.
+  if (isThenable(early)) early.then(undefined, () => undefined)
   const filter = await scopeFilter(policy, actor, early)
   const readable = await readableFields(policy, actor, early)
   // `before` decides `view` for every row when it answers; otherwise a record-reading `view`
@@ -87,9 +97,11 @@ export async function policyAccess(
 async function scopeFilter(
   policy: Policy<unknown>,
   actor: Actor,
-  early: boolean | undefined,
+  early: unknown,
 ): Promise<QueryFilter> {
-  if (early !== undefined) return early ? TRUE : FALSE
+  // `before()` answered: only a literal `true` is every row, as `allows()` and the framework's
+  // list query decide it; `null`, a promise, a string or an object is a refusal (no rows).
+  if (early !== undefined) return early === true ? TRUE : FALSE
   const name = policyName(policy)
   if (typeof policy.viewScope === 'function') {
     const scope: unknown = await policy.viewScope(actor)
@@ -118,7 +130,7 @@ async function scopeFilter(
 async function readableFields(
   policy: Policy<unknown>,
   actor: Actor,
-  early: boolean | undefined,
+  early: unknown,
 ): Promise<ReadonlySet<string> | undefined> {
   if (early === true || typeof policy.readableFields !== 'function') return undefined
   const fields: unknown = await policy.readableFields(actor)
@@ -150,6 +162,14 @@ function constraintFilter(value: unknown, name: string): QueryFilter {
   }
   throw new TypeError(
     `${name}.viewScope() returned a malformed constraint (use { column, equals } or { anyOf: [...] }).`,
+  )
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === 'object' || typeof value === 'function') &&
+    value !== null &&
+    typeof Reflect.get(value, 'then') === 'function'
   )
 }
 
